@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Upload, Camera, ZoomIn, ZoomOut, RotateCw, Trash2, ArrowRight, Image as ImageIcon } from 'lucide-react';
 import { SAMPLE_PRESETS, SampleDocumentPreset } from '../types/gst';
+import { compressImageDataUrl } from '../utils/imageCompress';
 
 interface ImageCapturePaneProps {
   imageDataUrl: string | null;
@@ -32,18 +33,33 @@ export function ImageCapturePane({
   const [rotation, setRotation] = useState(0);
   const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
+  const [localFileError, setLocalFileError] = useState<string | null>(null);
+
+  const processRawDataUrl = async (rawDataUrl: string, label: string, hint?: string) => {
+    const { dataUrl, mimeType } = await compressImageDataUrl(rawDataUrl);
+    setZoom(1);
+    setRotation(0);
+    setImgFailed(false);
+    setLocalFileError(null);
+    onImageSelected(dataUrl, mimeType, label, hint);
+  };
 
   const handleFile = (file: File) => {
-    if (!file.type.startsWith('image/')) {
+    const looksLikeImage =
+      file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name);
+    if (!looksLikeImage) {
+      setLocalFileError(`"${file.name}" is not a supported image file. Please upload a JPG, PNG, or WebP image.`);
       return;
     }
+    setLocalFileError(null);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setLocalFileError('Unable to read the selected file. Please try another image.');
+    };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setZoom(1);
-        setRotation(0);
-        setImgFailed(false);
-        onImageSelected(reader.result, file.type, file.name);
+        void processRawDataUrl(reader.result, file.name);
       }
     };
     reader.readAsDataURL(file);
@@ -55,12 +71,9 @@ export function ImageCapturePane({
       const res = await fetch(preset.imageUrl);
       const blob = await res.blob();
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         if (typeof reader.result === 'string') {
-          setZoom(1);
-          setRotation(0);
-          setImgFailed(false);
-          onImageSelected(reader.result, blob.type || 'image/jpeg', preset.label, preset.hint);
+          await processRawDataUrl(reader.result, preset.label, preset.hint);
         }
         setLoadingPresetId(null);
       };
@@ -152,7 +165,7 @@ export function ImageCapturePane({
               Drop a retail photo, slip, or invoice here
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Supports JPG, PNG, WebP · Paste directly with Ctrl+V / Cmd+V
+              Auto-generates invoice on upload · Supports JPG, PNG, WebP, or Ctrl+V paste
             </p>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -175,7 +188,7 @@ export function ImageCapturePane({
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="relative bg-slate-100 border border-slate-200 rounded-md overflow-auto max-h-[380px] min-h-[260px] flex items-center justify-center p-2">
+            <div className="relative bg-slate-100 border border-slate-200 rounded-md overflow-auto max-h-[340px] min-h-[220px] flex items-center justify-center p-2">
               {!imgFailed ? (
                 <img
                   src={imageDataUrl}
@@ -186,7 +199,7 @@ export function ImageCapturePane({
                     transform: `scale(${zoom}) rotate(${rotation}deg)`,
                     transition: 'transform 150ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
-                  className="max-w-full max-h-[340px] object-contain rounded"
+                  className="max-w-full max-h-[310px] object-contain rounded"
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center p-6 text-slate-500">
@@ -257,29 +270,42 @@ export function ImageCapturePane({
             {!isAnalyzing && <ArrowRight className="w-4 h-4" />}
           </button>
 
-          {error && (
+          {(localFileError || error) && (
             <div
               role="alert"
-              className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800"
+              className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-800 space-y-2"
             >
-              <span className="font-semibold">Extraction failed: </span>
-              <span>{error}</span>
+              <div>
+                <span className="font-semibold">
+                  {localFileError ? 'File error: ' : 'Extraction failed: '}
+                </span>
+                <span>{localFileError || error}</span>
+              </div>
+              {error && imageDataUrl && !isAnalyzing && (
+                <button
+                  type="button"
+                  onClick={onAnalyze}
+                  className="px-3 py-1 bg-red-700 text-white rounded text-[11px] font-medium hover:bg-red-800"
+                >
+                  Retry Extraction
+                </button>
+              )}
             </div>
           )}
         </div>
 
         <div className="pt-3 border-t border-slate-200">
           <div className="text-xs font-medium text-slate-700 mb-2">
-            Sample Retail Scenarios (One-Click Load)
+            Sample Retail Scenarios (One-Click Load &amp; Extract)
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {SAMPLE_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                disabled={loadingPresetId === preset.id}
+                disabled={loadingPresetId === preset.id || isAnalyzing}
                 onClick={() => handleLoadPreset(preset)}
-                className="group text-left border border-slate-200 rounded-md p-2 hover:border-teal-600 hover:bg-teal-50/30 transition-colors"
+                className="group text-left border border-slate-200 rounded-md p-2 hover:border-teal-600 hover:bg-teal-50/30 disabled:opacity-60 transition-colors"
               >
                 <div className="aspect-[4/3] w-full rounded bg-slate-100 overflow-hidden mb-1.5 border border-slate-200">
                   <img

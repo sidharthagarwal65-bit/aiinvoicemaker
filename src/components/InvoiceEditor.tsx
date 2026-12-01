@@ -1,14 +1,22 @@
 import React from 'react';
-import { Plus, Trash2, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Plus, Trash2, AlertTriangle, CheckCircle2, Calculator } from 'lucide-react';
 import {
   DocumentType,
   GstDocument,
   INDIAN_STATE_CODES,
   LineItem,
+  RETAIL_HSN_DIRECTORY,
   RetailUnit,
   TaxType,
 } from '../types/gst';
-import { formatINR, numberToIndianWords, recalculateInvoice, validateGSTIN } from '../utils/gstMath';
+import {
+  computeHsnSummary,
+  convertPricesInclusiveToExclusive,
+  formatINR,
+  numberToIndianWords,
+  recalculateInvoice,
+  validateGSTIN,
+} from '../utils/gstMath';
 
 interface InvoiceEditorProps {
   doc: GstDocument;
@@ -21,13 +29,17 @@ const UNITS: RetailUnit[] = ['PCS', 'KG', 'PKT', 'BOX', 'LTR'];
 export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
   const gstinCheck = validateGSTIN(doc.party_details.gstin);
   const hasEstimatedPrices = doc.line_items.some((item) => item.price_estimated);
+  const hsnSummary = computeHsnSummary(doc);
 
   const updateDoc = (next: GstDocument) => {
     onChange(recalculateInvoice(next));
   };
 
   const handlePartyChange = (field: keyof GstDocument['party_details'], value: string) => {
-    const nextParty = { ...doc.party_details, [field]: field === 'gstin' && !value.trim() ? null : value };
+    const nextParty = {
+      ...doc.party_details,
+      [field]: field === 'gstin' && !value.trim() ? null : value,
+    };
     if (field === 'gstin') {
       const check = validateGSTIN(value);
       if (check.valid && check.stateCode && check.stateName) {
@@ -57,6 +69,12 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
   };
 
   const handleItemChange = (index: number, patch: Partial<LineItem>) => {
+    if (patch.hsn_code) {
+      const matched = RETAIL_HSN_DIRECTORY.find((h) => h.hsn === patch.hsn_code?.trim());
+      if (matched && patch.gst_rate_percent === undefined) {
+        patch.gst_rate_percent = matched.gstRate;
+      }
+    }
     const nextItems = doc.line_items.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
     updateDoc({ ...doc, line_items: nextItems });
   };
@@ -92,6 +110,14 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
 
   return (
     <div className="space-y-4">
+      <datalist id="hsn-quick-list">
+        {RETAIL_HSN_DIRECTORY.map((entry) => (
+          <option key={entry.hsn} value={entry.hsn}>
+            {entry.description} ({entry.gstRate}% GST)
+          </option>
+        ))}
+      </datalist>
+
       {(doc.needs_manual_review || hasEstimatedPrices || doc.review_notes) && (
         <div className="flex items-start gap-2.5 p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
           <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -234,36 +260,47 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
 
       {/* Line Items Table */}
       <div className="border border-slate-200 rounded-md overflow-hidden">
-        <div className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+        <div className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-800">
             Line Items ({doc.line_items.length})
           </span>
-          <button
-            type="button"
-            onClick={handleAddItem}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Row</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChange(convertPricesInclusiveToExclusive(doc))}
+              title="Convert GST-inclusive MRP rates into pre-tax base rates so final totals match MRP"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Calculator className="w-3.5 h-3.5 text-teal-700" />
+              <span>MRP Tax-Inclusive Split</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAddItem}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Row</span>
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-600">
-                <th className="py-2 px-2.5 min-w-[170px]">Item Description</th>
-                <th className="py-2 px-2 w-[90px]">HSN</th>
-                <th className="py-2 px-2 w-[66px] text-right">Qty</th>
-                <th className="py-2 px-2 w-[74px]">Unit</th>
-                <th className="py-2 px-2 w-[88px] text-right">Rate (₹)</th>
-                <th className="py-2 px-2 w-[72px] text-right">Disc (₹)</th>
-                <th className="py-2 px-2 w-[72px]">GST %</th>
-                <th className="py-2 px-2 w-[92px] text-right">Taxable</th>
-                <th className="py-2 px-2 w-[84px] text-right">
+                <th className="py-2 px-2.5 min-w-[160px]">Item Description</th>
+                <th className="py-2 px-2 w-[92px]">HSN</th>
+                <th className="py-2 px-2 w-[64px] text-right">Qty</th>
+                <th className="py-2 px-2 w-[72px]">Unit</th>
+                <th className="py-2 px-2 w-[86px] text-right">Rate (₹)</th>
+                <th className="py-2 px-2 w-[70px] text-right">Disc (₹)</th>
+                <th className="py-2 px-2 w-[70px]">GST %</th>
+                <th className="py-2 px-2 w-[88px] text-right">Taxable</th>
+                <th className="py-2 px-2 w-[82px] text-right">
                   {isInterState ? 'IGST' : 'CGST+SGST'}
                 </th>
-                <th className="py-2 px-2.5 w-[98px] text-right">Total (₹)</th>
+                <th className="py-2 px-2.5 w-[94px] text-right">Total (₹)</th>
                 <th className="py-2 px-2 w-[36px]" aria-label="Delete row" />
               </tr>
             </thead>
@@ -298,6 +335,7 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
                     <td className="py-1.5 px-2 align-top">
                       <input
                         type="text"
+                        list="hsn-quick-list"
                         value={item.hsn_code}
                         onChange={(e) => handleItemChange(idx, { hsn_code: e.target.value })}
                         className="w-full font-mono text-xs tabular-nums text-slate-700 bg-transparent border border-transparent hover:border-slate-300 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
@@ -406,7 +444,7 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
       </div>
 
       {/* GST Totals Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
         <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/70 flex flex-col justify-between">
           <div className="text-[11px] font-medium text-slate-500">Amount Chargeable (in words)</div>
           <div className="text-xs font-medium text-slate-900 mt-1">
@@ -459,6 +497,71 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
           </div>
         </div>
       </div>
+
+      {/* HSN-wise Tax Analysis Table (TallyPrime standard) */}
+      {hsnSummary.length > 0 && (
+        <div className="border border-slate-200 rounded-md overflow-hidden">
+          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-800">
+            HSN / SAC Tax Analysis Summary
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-600">
+                  <th className="py-2 px-3">HSN / SAC</th>
+                  <th className="py-2 px-3 text-right">Taxable Value (₹)</th>
+                  {!isInterState ? (
+                    <>
+                      <th className="py-2 px-3 text-right">CGST %</th>
+                      <th className="py-2 px-3 text-right">CGST (₹)</th>
+                      <th className="py-2 px-3 text-right">SGST %</th>
+                      <th className="py-2 px-3 text-right">SGST (₹)</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="py-2 px-3 text-right">IGST %</th>
+                      <th className="py-2 px-3 text-right">IGST (₹)</th>
+                    </>
+                  )}
+                  <th className="py-2 px-3 text-right">Total Tax (₹)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white font-mono tabular-nums">
+                {hsnSummary.map((row, idx) => (
+                  <tr key={idx}>
+                    <td className="py-1.5 px-3 text-slate-900 font-medium">{row.hsn_code}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-700">
+                      {row.taxable_value.toFixed(2)}
+                    </td>
+                    {!isInterState ? (
+                      <>
+                        <td className="py-1.5 px-3 text-right text-slate-600">{row.cgst_rate}%</td>
+                        <td className="py-1.5 px-3 text-right text-slate-700">
+                          {row.cgst_amount.toFixed(2)}
+                        </td>
+                        <td className="py-1.5 px-3 text-right text-slate-600">{row.sgst_rate}%</td>
+                        <td className="py-1.5 px-3 text-right text-slate-700">
+                          {row.sgst_amount.toFixed(2)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-1.5 px-3 text-right text-slate-600">{row.igst_rate}%</td>
+                        <td className="py-1.5 px-3 text-right text-slate-700">
+                          {row.igst_amount.toFixed(2)}
+                        </td>
+                      </>
+                    )}
+                    <td className="py-1.5 px-3 text-right font-semibold text-slate-900">
+                      {row.total_tax.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -175,6 +175,77 @@ const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, GST Billing, an
 3. Output Format:
    - Return ONLY valid JSON matching the exact schema.`;
 
+async function generateWithRetry(
+  params: Omit<Parameters<typeof ai.models.generateContent>[0], 'model'>,
+  maxAttempts = 3
+) {
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ];
+
+  let lastError: unknown;
+  for (let i = 0; i < Math.min(maxAttempts, attempts.length); i++) {
+    const { model, thinkingLevel } = attempts[i];
+    try {
+      return await ai.models.generateContent({
+        ...params,
+        model,
+        config: {
+          ...params.config,
+          thinkingConfig: { thinkingLevel },
+        },
+      });
+    } catch (err: unknown) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient =
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('429') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('high demand') ||
+        msg.includes('ECONNRESET');
+      if (!isTransient || i === Math.min(maxAttempts, attempts.length) - 1) {
+        throw err;
+      }
+      const delayMs = 400 * (i + 1);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
+function extractReadableError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : 'Unexpected server error during document analysis.';
+  let message = raw;
+  let status = 500;
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error?.message) {
+      message = parsed.error.message;
+    }
+    if (typeof parsed?.error?.code === 'number') {
+      status = parsed.error.code;
+    }
+  } catch {
+    // Raw message is already plain text
+  }
+
+  if (message.includes('API_KEY_INVALID') || status === 400) status = 400;
+  else if (message.includes('PERMISSION_DENIED') || status === 403) status = 403;
+  else if (message.includes('RESOURCE_EXHAUSTED') || status === 429) status = 429;
+  else if (message.includes('UNAVAILABLE') || status === 503) status = 503;
+
+  return { status, message };
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
+});
+
 app.post('/api/analyze-document', async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
@@ -198,19 +269,21 @@ app.post('/api/analyze-document', async (req, res) => {
 
     const contextPrompt = [
       `Analyze this image and return the GST-compliant invoice & TallyPrime payload.`,
-      `Store / Buyer Home Context:`,
+      `Our Store Context (Seller on Sales Invoices / Buyer on Purchase Bills):`,
       `- Store Business Name: ${storeName || 'Ramesh Retail & Kirana Mart'}`,
       `- Store GSTIN: ${storeGstin || '07ABCDE1234K1Z2'}`,
       `- Store Home State: ${storeStateName || 'Delhi'} (State Code: ${storeStateCode || '07'})`,
       `- Current Date (fallback if no date on document): ${todayIso}`,
       documentHint ? `- User Hint for Document Type: ${documentHint}` : '',
-      `Remember: if this is a Supplier / Purchase Bill from another state (different 2-digit state code than ${storeStateCode || '07'}), use INTER_STATE_IGST; otherwise default to INTRA_STATE_CGST_SGST. Double check every quantity, rate, HSN code, and GST calculation.`,
+      `Important Party Rules:`,
+      `- If this is Physical Counter Items or a Handwritten Slip (SALES_INVOICE or COUNTER_ESTIMATE): party_details is the CUSTOMER (use "Cash Customer", gstin: null, and tally_prime_mapping.party_ledger_name: "Cash" unless a customer name is written on the slip — NEVER put our Store Name into party_details).`,
+      `- If this is a Supplier / Purchase Bill (PURCHASE_BILL): party_details is the SUPPLIER / VENDOR shown at the top of the bill.`,
+      `- If this is a Purchase Bill from a supplier in another state (state_code differs from ${storeStateCode || '07'}), use INTER_STATE_IGST; otherwise default to INTRA_STATE_CGST_SGST.`,
     ]
       .filter(Boolean)
       .join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateWithRetry({
       contents: {
         parts: [
           {
@@ -226,9 +299,6 @@ app.post('/api/analyze-document', async (req, res) => {
         systemInstruction: SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
         responseSchema: GST_DOCUMENT_RESPONSE_SCHEMA,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.HIGH,
-        },
       },
     });
 
@@ -242,15 +312,7 @@ app.post('/api/analyze-document', async (req, res) => {
     res.json({ data: parsed });
   } catch (err: unknown) {
     console.error('Error analyzing retail document:', err);
-    const message = err instanceof Error ? err.message : 'Unexpected server error during document analysis.';
-    const status =
-      message.includes('API_KEY_INVALID') || message.includes('400')
-        ? 400
-        : message.includes('PERMISSION_DENIED') || message.includes('403')
-          ? 403
-          : message.includes('RESOURCE_EXHAUSTED') || message.includes('429')
-            ? 429
-            : 500;
+    const { status, message } = extractReadableError(err);
     res.status(status).json({ error: message });
   }
 });

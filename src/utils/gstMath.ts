@@ -1,4 +1,11 @@
-import { GstDocument, INDIAN_STATE_CODES, LineItem, StoreProfile, TaxType } from '../types/gst';
+import {
+  GstDocument,
+  HsnTaxSummaryRow,
+  INDIAN_STATE_CODES,
+  LineItem,
+  StoreProfile,
+  TaxType,
+} from '../types/gst';
 
 export function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -10,6 +17,14 @@ export function formatINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(safe);
+}
+
+export function formatNumberIN(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return new Intl.NumberFormat('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(safe);
@@ -114,8 +129,10 @@ export function recalculateInvoice(doc: GstDocument, applyNearestRupeeRoundOff =
   const isPurchase = doc.document_type === 'PURCHASE_BILL';
   const dominantRate =
     recalculatedItems.length > 0
-      ? recalculatedItems.reduce((prev, cur) => (cur.taxable_value > prev.taxable_value ? cur : prev), recalculatedItems[0])
-          .gst_rate_percent
+      ? recalculatedItems.reduce(
+          (prev, cur) => (cur.taxable_value > prev.taxable_value ? cur : prev),
+          recalculatedItems[0]
+        ).gst_rate_percent
       : 18;
 
   const updatedTally = {
@@ -145,6 +162,147 @@ export function recalculateInvoice(doc: GstDocument, applyNearestRupeeRoundOff =
     },
     tally_prime_mapping: updatedTally,
   };
+}
+
+export function convertPricesInclusiveToExclusive(doc: GstDocument): GstDocument {
+  const updatedItems = doc.line_items.map((item) => {
+    const rate = item.gst_rate_percent || 0;
+    if (rate <= 0) return item;
+    const exclusivePrice = round2(item.unit_price / (1 + rate / 100));
+    const exclusiveDiscount = round2(item.discount_amount / (1 + rate / 100));
+    return {
+      ...item,
+      unit_price: exclusivePrice,
+      discount_amount: exclusiveDiscount,
+    };
+  });
+  return recalculateInvoice({ ...doc, line_items: updatedItems });
+}
+
+export function computeHsnSummary(doc: GstDocument): HsnTaxSummaryRow[] {
+  const map = new Map<string, HsnTaxSummaryRow>();
+
+  for (const item of doc.line_items) {
+    const hsn = (item.hsn_code || '0000').trim();
+    const key = `${hsn}::${item.gst_rate_percent}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        hsn_code: hsn,
+        gst_rate_percent: item.gst_rate_percent,
+        taxable_value: item.taxable_value,
+        cgst_rate: item.cgst_rate,
+        cgst_amount: item.cgst_amount,
+        sgst_rate: item.sgst_rate,
+        sgst_amount: item.sgst_amount,
+        igst_rate: item.igst_rate,
+        igst_amount: item.igst_amount,
+        total_tax: round2(item.cgst_amount + item.sgst_amount + item.igst_amount),
+      });
+    } else {
+      existing.taxable_value = round2(existing.taxable_value + item.taxable_value);
+      existing.cgst_amount = round2(existing.cgst_amount + item.cgst_amount);
+      existing.sgst_amount = round2(existing.sgst_amount + item.sgst_amount);
+      existing.igst_amount = round2(existing.igst_amount + item.igst_amount);
+      existing.total_tax = round2(existing.cgst_amount + existing.sgst_amount + existing.igst_amount);
+    }
+  }
+
+  return Array.from(map.values());
+}
+
+export interface TallyLedgerEntryRow {
+  particulars: string;
+  subtext?: string;
+  debit: number;
+  credit: number;
+}
+
+export function buildTallyDoubleEntryRows(doc: GstDocument): TallyLedgerEntryRow[] {
+  const isPurchase = doc.tally_prime_mapping.voucher_type === 'Purchase';
+  const rows: TallyLedgerEntryRow[] = [];
+
+  const partyName = doc.tally_prime_mapping.party_ledger_name || doc.party_details.name || 'Cash';
+  if (isPurchase) {
+    rows.push({
+      particulars: partyName,
+      subtext: doc.party_details.gstin
+        ? `Sundry Creditors · GSTIN ${doc.party_details.gstin}`
+        : 'Sundry Creditors / Cash',
+      debit: 0,
+      credit: doc.totals.grand_total,
+    });
+  } else {
+    rows.push({
+      particulars: partyName,
+      subtext: doc.party_details.gstin
+        ? `Sundry Debtors · GSTIN ${doc.party_details.gstin}`
+        : 'Cash-in-Hand / Sundry Debtors',
+      debit: doc.totals.grand_total,
+      credit: 0,
+    });
+  }
+
+  // Group item taxable values by GST slab so multi-rate bills map cleanly like TallyPrime
+  const slabTotals = new Map<number, number>();
+  for (const item of doc.line_items) {
+    slabTotals.set(
+      item.gst_rate_percent,
+      round2((slabTotals.get(item.gst_rate_percent) ?? 0) + item.taxable_value)
+    );
+  }
+
+  const singleSlab = slabTotals.size <= 1;
+  for (const [rate, amount] of slabTotals.entries()) {
+    const ledgerName = singleSlab
+      ? doc.tally_prime_mapping.accounting_ledger
+      : `${isPurchase ? 'GST Purchase' : 'GST Sales'} @ ${rate}%`;
+    rows.push({
+      particulars: ledgerName,
+      subtext: `${isPurchase ? 'Purchase Accounts' : 'Sales Accounts'} · GST ${rate}%`,
+      debit: isPurchase ? amount : 0,
+      credit: isPurchase ? 0 : amount,
+    });
+  }
+
+  if (doc.invoice_meta.tax_type === 'INTRA_STATE_CGST_SGST') {
+    if (doc.totals.total_cgst > 0) {
+      rows.push({
+        particulars: doc.tally_prime_mapping.cgst_ledger,
+        subtext: 'Duties & Taxes · CGST',
+        debit: isPurchase ? doc.totals.total_cgst : 0,
+        credit: isPurchase ? 0 : doc.totals.total_cgst,
+      });
+    }
+    if (doc.totals.total_sgst > 0) {
+      rows.push({
+        particulars: doc.tally_prime_mapping.sgst_ledger,
+        subtext: 'Duties & Taxes · SGST',
+        debit: isPurchase ? doc.totals.total_sgst : 0,
+        credit: isPurchase ? 0 : doc.totals.total_sgst,
+      });
+    }
+  } else if (doc.totals.total_igst > 0) {
+    rows.push({
+      particulars: doc.tally_prime_mapping.igst_ledger,
+      subtext: 'Duties & Taxes · IGST',
+      debit: isPurchase ? doc.totals.total_igst : 0,
+      credit: isPurchase ? 0 : doc.totals.total_igst,
+    });
+  }
+
+  if (Math.abs(doc.totals.round_off) > 0) {
+    const r = doc.totals.round_off;
+    const isDebit = isPurchase ? r > 0 : r < 0;
+    rows.push({
+      particulars: 'Round Off',
+      subtext: 'Indirect Expenses / Income',
+      debit: isDebit ? Math.abs(r) : 0,
+      credit: isDebit ? 0 : Math.abs(r),
+    });
+  }
+
+  return rows;
 }
 
 const ONES = [
@@ -227,23 +385,94 @@ function toTallyDate(isoDate: string): string {
   return `${y}${m}${d}`;
 }
 
-export function generateTallyPrimeXML(doc: GstDocument, store: StoreProfile): string {
+export function buildVoucherNarration(doc: GstDocument): string {
+  const isPurchase = doc.tally_prime_mapping.voucher_type === 'Purchase';
+  const action = isPurchase ? 'Purchased goods from' : 'Sold goods to';
+  const party = doc.party_details.name || 'Cash Customer';
+  return `${action} ${party} vide Invoice No. ${doc.invoice_meta.invoice_number} dated ${doc.invoice_meta.invoice_date}`;
+}
+
+export function generateTallyPrimeXML(
+  doc: GstDocument,
+  store: StoreProfile,
+  includeMasters = false
+): string {
   const voucherType = doc.tally_prime_mapping.voucher_type;
   const isPurchase = voucherType === 'Purchase';
   const tallyDate = toTallyDate(doc.invoice_meta.invoice_date);
-  const partyLedger = escapeXml(doc.tally_prime_mapping.party_ledger_name || 'Cash');
-  const accountingLedger = escapeXml(doc.tally_prime_mapping.accounting_ledger);
-  const partyState = escapeXml(doc.party_details.state || store.state);
-  const partyGstin = escapeXml(doc.party_details.gstin || '');
-  const invNo = escapeXml(doc.invoice_meta.invoice_number);
+  const partyLedger = doc.tally_prime_mapping.party_ledger_name || 'Cash';
+  const partyState = doc.party_details.state || store.state;
+  const partyGstin = doc.party_details.gstin || '';
+  const invNo = doc.invoice_meta.invoice_number;
+  const narration = buildVoucherNarration(doc);
 
-  // In Tally XML, positive amounts are Debit, negative amounts are Credit (or vice versa depending on ISDEEMEDPOSITIVE)
-  // For Sales: Party Dr (-grandTotal with ISDEEMEDPOSITIVE=Yes or standard positive), Sales Cr (+taxable), Tax Cr (+tax)
-  // Using TallyPrime standard convention: ISDEEMEDPOSITIVE=Yes => negative amount; ISDEEMEDPOSITIVE=No => positive amount.
   const partySign = isPurchase ? '' : '-';
   const partyDeemedPositive = isPurchase ? 'No' : 'Yes';
   const ledgerSign = isPurchase ? '-' : '';
   const ledgerDeemedPositive = isPurchase ? 'Yes' : 'No';
+
+  const uniqueRates = new Set(doc.line_items.map((i) => i.gst_rate_percent));
+  const useMultiSlab = uniqueRates.size > 1;
+
+  const getItemAccountingLedger = (rate: number) =>
+    useMultiSlab
+      ? `${isPurchase ? 'GST Purchase' : 'GST Sales'} @ ${rate}%`
+      : doc.tally_prime_mapping.accounting_ledger;
+
+  const masterMessages: string[] = [];
+  if (includeMasters) {
+    if (partyLedger.toLowerCase() !== 'cash') {
+      masterMessages.push(`        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <LEDGER NAME="${escapeXml(partyLedger)}" ACTION="Create">
+            <NAME>${escapeXml(partyLedger)}</NAME>
+            <PARENT>${isPurchase ? 'Sundry Creditors' : 'Sundry Debtors'}</PARENT>
+            <COUNTRYOFRESIDENCE>India</COUNTRYOFRESIDENCE>
+            <LEDSTATENAME>${escapeXml(partyState)}</LEDSTATENAME>
+            ${partyGstin ? `<PARTYGSTIN>${escapeXml(partyGstin)}</PARTYGSTIN>` : ''}
+            <GSTREGISTRATIONTYPE>${partyGstin ? 'Regular' : 'Unregistered'}</GSTREGISTRATIONTYPE>
+          </LEDGER>
+        </TALLYMESSAGE>`);
+    }
+
+    const accountingLedgers = Array.from(
+      new Set(doc.line_items.map((i) => getItemAccountingLedger(i.gst_rate_percent)))
+    );
+    for (const accLedger of accountingLedgers) {
+      masterMessages.push(`        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <LEDGER NAME="${escapeXml(accLedger)}" ACTION="Create">
+            <NAME>${escapeXml(accLedger)}</NAME>
+            <PARENT>${isPurchase ? 'Purchase Accounts' : 'Sales Accounts'}</PARENT>
+            <GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>
+          </LEDGER>
+        </TALLYMESSAGE>`);
+    }
+
+    const uniqueUnits = Array.from(new Set(doc.line_items.map((i) => i.unit)));
+    for (const unit of uniqueUnits) {
+      masterMessages.push(`        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <UNIT NAME="${escapeXml(unit)}" ACTION="Create">
+            <NAME>${escapeXml(unit)}</NAME>
+            <ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>
+          </UNIT>
+        </TALLYMESSAGE>`);
+    }
+
+    const seenItems = new Set<string>();
+    for (const item of doc.line_items) {
+      if (seenItems.has(item.item_name)) continue;
+      seenItems.add(item.item_name);
+      masterMessages.push(`        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <STOCKITEM NAME="${escapeXml(item.item_name)}" ACTION="Create">
+            <NAME>${escapeXml(item.item_name)}</NAME>
+            <BASEUNITS>${escapeXml(item.unit)}</BASEUNITS>
+            <GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>
+            <GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY>
+            <HSNCODE>${escapeXml(item.hsn_code)}</HSNCODE>
+            <GSTRATE>${item.gst_rate_percent}</GSTRATE>
+          </STOCKITEM>
+        </TALLYMESSAGE>`);
+    }
+  }
 
   const taxEntries: string[] = [];
   if (doc.invoice_meta.tax_type === 'INTRA_STATE_CGST_SGST') {
@@ -281,21 +510,26 @@ export function generateTallyPrimeXML(doc: GstDocument, store: StoreProfile): st
   }
 
   const inventoryEntries = doc.line_items
-    .map(
-      (item) => `          <ALLINVENTORYENTRIES.LIST>
+    .map((item) => {
+      const accLedger = escapeXml(getItemAccountingLedger(item.gst_rate_percent));
+      return `          <ALLINVENTORYENTRIES.LIST>
             <STOCKITEMNAME>${escapeXml(item.item_name)}</STOCKITEMNAME>
             <ISDEEMEDPOSITIVE>${ledgerDeemedPositive}</ISDEEMEDPOSITIVE>
             <RATE>${item.unit_price.toFixed(2)}/${escapeXml(item.unit)}</RATE>
             <AMOUNT>${ledgerSign}${item.taxable_value.toFixed(2)}</AMOUNT>
             <ACTUALQTY>${item.quantity} ${escapeXml(item.unit)}</ACTUALQTY>
             <BILLEDQTY>${item.quantity} ${escapeXml(item.unit)}</BILLEDQTY>
+            <GSTOVRDNTAXABILITY>Taxable</GSTOVRDNTAXABILITY>
+            <GSTOVRDNTYPEOFSUPPLY>Goods</GSTOVRDNTYPEOFSUPPLY>
+            <HSNCODE>${escapeXml(item.hsn_code)}</HSNCODE>
+            <GSTRATE>${item.gst_rate_percent}</GSTRATE>
             <ACCOUNTINGALLOCATIONS.LIST>
-              <LEDGERNAME>${accountingLedger}</LEDGERNAME>
+              <LEDGERNAME>${accLedger}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${ledgerDeemedPositive}</ISDEEMEDPOSITIVE>
               <AMOUNT>${ledgerSign}${item.taxable_value.toFixed(2)}</AMOUNT>
             </ACCOUNTINGALLOCATIONS.LIST>
-          </ALLINVENTORYENTRIES.LIST>`
-    )
+          </ALLINVENTORYENTRIES.LIST>`;
+    })
     .join('\n');
 
   return `<ENVELOPE>
@@ -311,18 +545,26 @@ export function generateTallyPrimeXML(doc: GstDocument, store: StoreProfile): st
         </STATICVARIABLES>
       </REQUESTDESC>
       <REQUESTDATA>
-        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+${masterMessages.length > 0 ? masterMessages.join('\n') + '\n' : ''}        <TALLYMESSAGE xmlns:UDF="TallyUDF">
           <VOUCHER VCHTYPE="${voucherType}" ACTION="Create" OBJVIEW="Invoice Voucher View">
             <DATE>${tallyDate}</DATE>
+            <EFFECTIVEDATE>${tallyDate}</EFFECTIVEDATE>
             <VOUCHERTYPENAME>${voucherType}</VOUCHERTYPENAME>
-            <VOUCHERNUMBER>${invNo}</VOUCHERNUMBER>
-            <PARTYLEDGERNAME>${partyLedger}</PARTYLEDGERNAME>
-            <STATENAME>${partyState}</STATENAME>
-            <PLACEOFSUPPLY>${partyState}</PLACEOFSUPPLY>
-            ${partyGstin ? `<PARTYGSTIN>${partyGstin}</PARTYGSTIN>` : ''}
+            <VOUCHERNUMBER>${escapeXml(invNo)}</VOUCHERNUMBER>
+            <REFERENCE>${escapeXml(invNo)}</REFERENCE>
+            <PARTYLEDGERNAME>${escapeXml(partyLedger)}</PARTYLEDGERNAME>
+            <PARTYNAME>${escapeXml(doc.party_details.name)}</PARTYNAME>
+            <BASICBUYERNAME>${escapeXml(isPurchase ? store.business_name : doc.party_details.name)}</BASICBUYERNAME>
+            <COUNTRYOFRESIDENCE>India</COUNTRYOFRESIDENCE>
+            <STATENAME>${escapeXml(partyState)}</STATENAME>
+            <PLACEOFSUPPLY>${escapeXml(partyState)}</PLACEOFSUPPLY>
+            ${partyGstin ? `<PARTYGSTIN>${escapeXml(partyGstin)}</PARTYGSTIN>` : ''}
+            <GSTREGISTRATIONTYPE>${partyGstin ? 'Regular' : 'Unregistered'}</GSTREGISTRATIONTYPE>
+            <NARRATION>${escapeXml(narration)}</NARRATION>
+            <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
             <ISINVOICE>Yes</ISINVOICE>
             <LEDGERENTRIES.LIST>
-              <LEDGERNAME>${partyLedger}</LEDGERNAME>
+              <LEDGERNAME>${escapeXml(partyLedger)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${partyDeemedPositive}</ISDEEMEDPOSITIVE>
               <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
               <AMOUNT>${partySign}${doc.totals.grand_total.toFixed(2)}</AMOUNT>
@@ -335,4 +577,58 @@ ${inventoryEntries}
     </IMPORTDATA>
   </BODY>
 </ENVELOPE>`;
+}
+
+function csvCell(value: string | number | null | undefined): string {
+  const str = String(value ?? '');
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function generateGstrCsv(doc: GstDocument, store: StoreProfile): string {
+  const headers = [
+    'Voucher Type',
+    'Invoice Number',
+    'Invoice Date',
+    'Seller/Buyer Name',
+    'Party GSTIN',
+    'Place of Supply',
+    'Item Name',
+    'HSN Code',
+    'Quantity',
+    'Unit',
+    'Unit Rate',
+    'Discount',
+    'Taxable Value',
+    'GST Rate %',
+    'CGST Amount',
+    'SGST Amount',
+    'IGST Amount',
+    'Line Total',
+  ];
+
+  const rows = doc.line_items.map((item) => [
+    doc.tally_prime_mapping.voucher_type,
+    doc.invoice_meta.invoice_number,
+    doc.invoice_meta.invoice_date,
+    doc.party_details.name,
+    doc.party_details.gstin || 'Unregistered',
+    `${doc.party_details.state || store.state} (${doc.party_details.state_code || store.state_code})`,
+    item.item_name,
+    item.hsn_code,
+    item.quantity,
+    item.unit,
+    item.unit_price.toFixed(2),
+    item.discount_amount.toFixed(2),
+    item.taxable_value.toFixed(2),
+    item.gst_rate_percent,
+    item.cgst_amount.toFixed(2),
+    item.sgst_amount.toFixed(2),
+    item.igst_amount.toFixed(2),
+    item.line_total.toFixed(2),
+  ]);
+
+  return [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
 }

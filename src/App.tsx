@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Printer, Save, Check, Plus, FileText } from 'lucide-react';
+import { Menu, Printer, Save, Check, Plus, FileText, Download } from 'lucide-react';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
 import { ImageCapturePane } from './components/ImageCapturePane';
 import { InvoiceEditor } from './components/InvoiceEditor';
@@ -8,7 +8,8 @@ import { JsonPayloadView } from './components/JsonPayloadView';
 import { VoucherRegisterView } from './components/VoucherRegisterView';
 import { HsnDirectoryView } from './components/HsnDirectoryView';
 import { StoreProfileView } from './components/StoreProfileView';
-import { PrintableInvoice } from './components/PrintableInvoice';
+import { PrintableInvoice, PrintLayoutMode } from './components/PrintableInvoice';
+import { PrintPreviewModal } from './components/PrintPreviewModal';
 import {
   DEFAULT_STORE_PROFILE,
   GstDocument,
@@ -16,6 +17,8 @@ import {
   StoreProfile,
 } from './types/gst';
 import { recalculateInvoice } from './utils/gstMath';
+import { compressImageDataUrl } from './utils/imageCompress';
+import { downloadA4TaxInvoicePdf } from './utils/invoicePdf';
 
 type OutputTab = 'invoice' | 'tally' | 'json';
 
@@ -120,6 +123,9 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState<GstDocument | null>(null);
   const [outputTab, setOutputTab] = useState<OutputTab>('invoice');
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [printMode, setPrintMode] = useState<PrintLayoutMode>('a4');
+  const invoicePanelRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
@@ -137,6 +143,74 @@ export default function App() {
     }
   }, [savedVouchers]);
 
+  const analyzeImagePayload = async (
+    targetDataUrl: string,
+    targetMimeType: string,
+    targetHint?: string
+  ) => {
+    setIsAnalyzing(true);
+    setAnalyzeError(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 60000);
+
+    try {
+      const response = await fetch('/api/analyze-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          imageBase64: targetDataUrl,
+          mimeType: targetMimeType,
+          storeName: storeProfile.business_name,
+          storeGstin: storeProfile.gstin,
+          storeStateName: storeProfile.state,
+          storeStateCode: storeProfile.state_code,
+          documentHint: targetHint || undefined,
+        }),
+      });
+
+      const rawText = await response.text();
+      let payload: { data?: GstDocument; error?: string } = {};
+      try {
+        payload = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(
+          response.ok
+            ? 'Server returned an unexpected non-JSON response.'
+            : `Server error (${response.status}): ${rawText.slice(0, 180)}`
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error(payload?.error || `Request failed with status ${response.status}`);
+      }
+
+      if (!payload?.data) {
+        throw new Error('Server returned an invalid invoice payload.');
+      }
+
+      const normalized = recalculateInvoice(payload.data);
+      setActiveDoc(normalized);
+      setOutputTab('invoice');
+      if (window.innerWidth < 1280) {
+        window.setTimeout(() => {
+          invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Extraction.');
+      } else {
+        const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
+        setAnalyzeError(msg);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      setIsAnalyzing(false);
+    }
+  };
+
   // Clipboard paste support on Scanner tab
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -148,12 +222,14 @@ export default function App() {
           const blob = item.getAsFile();
           if (!blob) continue;
           const reader = new FileReader();
-          reader.onload = () => {
+          reader.onload = async () => {
             if (typeof reader.result === 'string') {
-              setImageDataUrl(reader.result);
-              setImageMimeType(blob.type || 'image/png');
+              const { dataUrl, mimeType } = await compressImageDataUrl(reader.result);
+              setImageDataUrl(dataUrl);
+              setImageMimeType(mimeType);
               setImageLabel('Pasted Clipboard Image');
               setAnalyzeError(null);
+              void analyzeImagePayload(dataUrl, mimeType, documentHint);
             }
           };
           reader.readAsDataURL(blob);
@@ -163,7 +239,7 @@ export default function App() {
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [activeTab]);
+  });
 
   const handleImageSelected = (
     dataUrl: string,
@@ -171,6 +247,7 @@ export default function App() {
     label: string,
     hint?: string
   ) => {
+    const effectiveHint = hint !== undefined ? hint : documentHint;
     setImageDataUrl(dataUrl);
     setImageMimeType(mimeType);
     setImageLabel(label);
@@ -178,6 +255,7 @@ export default function App() {
       setDocumentHint(hint);
     }
     setAnalyzeError(null);
+    void analyzeImagePayload(dataUrl, mimeType, effectiveHint);
   };
 
   const handleResetWorkspace = () => {
@@ -190,44 +268,9 @@ export default function App() {
     setOutputTab('invoice');
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = () => {
     if (!imageDataUrl) return;
-    setIsAnalyzing(true);
-    setAnalyzeError(null);
-
-    try {
-      const response = await fetch('/api/analyze-document', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: imageDataUrl,
-          mimeType: imageMimeType,
-          storeName: storeProfile.business_name,
-          storeGstin: storeProfile.gstin,
-          storeStateName: storeProfile.state,
-          storeStateCode: storeProfile.state_code,
-          documentHint: documentHint || undefined,
-        }),
-      });
-
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || `Request failed with status ${response.status}`);
-      }
-
-      if (!payload?.data) {
-        throw new Error('Server returned an invalid invoice payload.');
-      }
-
-      const normalized = recalculateInvoice(payload.data as GstDocument);
-      setActiveDoc(normalized);
-      setOutputTab('invoice');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
-      setAnalyzeError(msg);
-    } finally {
-      setIsAnalyzing(false);
-    }
+    void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint);
   };
 
   const handleSaveToRegister = () => {
@@ -317,13 +360,16 @@ export default function App() {
                 />
               </div>
 
-              <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div
+                ref={invoicePanelRef}
+                className="xl:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden scroll-mt-16"
+              >
                 <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
                     {(
                       [
                         ['invoice', 'GST Invoice'],
-                        ['tally', 'TallyPrime XML'],
+                        ['tally', 'TallyPrime Invoice'],
                         ['json', 'JSON Payload'],
                       ] as const
                     ).map(([key, label]) => (
@@ -344,7 +390,7 @@ export default function App() {
                   </div>
 
                   {activeDoc && (
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={handleSaveToRegister}
@@ -358,17 +404,25 @@ export default function App() {
                         ) : (
                           <>
                             <Save className="w-3.5 h-3.5" />
-                            <span>Save Voucher</span>
+                            <span>Save</span>
                           </>
                         )}
                       </button>
                       <button
                         type="button"
-                        onClick={() => window.print()}
+                        onClick={() => downloadA4TaxInvoicePdf(activeDoc, storeProfile)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Tally PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintPreviewOpen(true)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 whitespace-nowrap"
                       >
                         <Printer className="w-3.5 h-3.5" />
-                        <span>Print Tax Invoice</span>
+                        <span>Print / Preview</span>
                       </button>
                     </div>
                   )}
@@ -377,6 +431,12 @@ export default function App() {
                 <div className="p-4">
                   {isAnalyzing ? (
                     <div className="space-y-4" aria-busy="true" aria-label="Analyzing document">
+                      <div className="flex items-center justify-between text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-md px-3.5 py-2.5">
+                        <span className="font-medium">
+                          Extracting items, HSN codes, GST slabs &amp; TallyPrime ledgers...
+                        </span>
+                        <span className="font-mono text-[11px] text-teal-700">Processing</span>
+                      </div>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="h-28 bg-slate-100 rounded-md animate-pulse" />
                         <div className="h-28 bg-slate-100 rounded-md animate-pulse" />
@@ -476,7 +536,17 @@ export default function App() {
         </main>
       </div>
 
-      {activeDoc && <PrintableInvoice doc={activeDoc} store={storeProfile} />}
+      {activeDoc && printPreviewOpen && (
+        <PrintPreviewModal
+          doc={activeDoc}
+          store={storeProfile}
+          mode={printMode}
+          onModeChange={setPrintMode}
+          onClose={() => setPrintPreviewOpen(false)}
+        />
+      )}
+
+      {activeDoc && <PrintableInvoice doc={activeDoc} store={storeProfile} mode={printMode} />}
     </div>
   );
 }

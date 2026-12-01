@@ -66,6 +66,19 @@ export interface GstDocument {
   tally_prime_mapping: TallyPrimeMapping;
 }
 
+export interface HsnTaxSummaryRow {
+  hsn_code: string;
+  gst_rate_percent: number;
+  taxable_value: number;
+  cgst_rate: number;
+  cgst_amount: number;
+  sgst_rate: number;
+  sgst_amount: number;
+  igst_rate: number;
+  igst_amount: number;
+  total_tax: number;
+}
+
 export interface StoreProfile {
   business_name: string;
   gstin: string;
@@ -73,6 +86,12 @@ export interface StoreProfile {
   state: string;
   state_code: string;
   default_invoice_prefix: string;
+  phone?: string;
+  email?: string;
+  bank_name?: string;
+  account_number?: string;
+  ifsc_code?: string;
+  upi_id?: string;
 }
 
 export interface SavedVoucher {
@@ -196,4 +215,10 @@ export const DEFAULT_STORE_PROFILE: StoreProfile = {
   state: 'Delhi',
   state_code: '07',
   default_invoice_prefix: 'INV-2026',
+  phone: '+91 98110 12345',
+  email: 'accounts@rameshmart.in',
+  bank_name: 'State Bank of India',
+  account_number: '30912456789',
+  ifsc_code: 'SBIN0001234',
+  upi_id: 'rameshmart@sbi',
 };

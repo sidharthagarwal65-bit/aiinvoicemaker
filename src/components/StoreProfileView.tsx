@@ -50,7 +50,7 @@ export function StoreProfileView({ profile, onSave }: StoreProfileViewProps) {
           Retail Store &amp; TallyPrime Company Profile
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Your home state code determines whether extracted supplier bills apply Intra-State (CGST + SGST) or Inter-State (IGST).
+          Your home state code determines Intra-State (CGST + SGST) vs. Inter-State (IGST), and bank details print on every Tax Invoice PDF.
         </p>
       </div>
 
@@ -121,16 +121,80 @@ export function StoreProfileView({ profile, onSave }: StoreProfileViewProps) {
           />
         </div>
 
-        <div className="max-w-xs">
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Default Invoice Prefix
-          </label>
-          <input
-            type="text"
-            value={form.default_invoice_prefix}
-            onChange={(e) => setForm({ ...form, default_invoice_prefix: e.target.value })}
-            className="w-full font-mono text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+            <input
+              type="text"
+              value={form.phone ?? ''}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="w-full text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+            <input
+              type="email"
+              value={form.email ?? ''}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="w-full text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Prefix</label>
+            <input
+              type="text"
+              value={form.default_invoice_prefix}
+              onChange={(e) => setForm({ ...form, default_invoice_prefix: e.target.value })}
+              className="w-full font-mono text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+            />
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 space-y-3">
+          <div className="text-xs font-semibold text-slate-800">
+            Invoice Bank &amp; UPI Details (Printed on Tax Invoices)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Bank Name</label>
+              <input
+                type="text"
+                value={form.bank_name ?? ''}
+                onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
+                className="w-full text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Account Number
+              </label>
+              <input
+                type="text"
+                value={form.account_number ?? ''}
+                onChange={(e) => setForm({ ...form, account_number: e.target.value })}
+                className="w-full font-mono text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">IFSC Code</label>
+              <input
+                type="text"
+                value={form.ifsc_code ?? ''}
+                onChange={(e) => setForm({ ...form, ifsc_code: e.target.value.toUpperCase() })}
+                className="w-full font-mono text-sm uppercase bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">UPI ID</label>
+              <input
+                type="text"
+                value={form.upi_id ?? ''}
+                onChange={(e) => setForm({ ...form, upi_id: e.target.value })}
+                className="w-full font-mono text-sm bg-white border border-slate-300 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="pt-2 flex items-center gap-3">
