@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { X, Download, Printer } from 'lucide-react';
 import { GstDocument, StoreProfile } from '../types/gst';
 import { InvoiceSheetContent, PrintLayoutMode } from './PrintableInvoice';
-import { downloadA4TaxInvoicePdf, downloadThermalPosPdf } from '../utils/invoicePdf';
+import {
+  downloadA4TaxInvoicePdf,
+  downloadSimpleBillPdf,
+  downloadThermalPosPdf,
+} from '../utils/invoicePdf';
 
 interface PrintPreviewModalProps {
   doc: GstDocument;
@@ -24,6 +28,8 @@ export function PrintPreviewModal({
   const handleDownloadPdf = () => {
     if (mode === 'thermal') {
       downloadThermalPosPdf(doc, store);
+    } else if (mode === 'simple') {
+      downloadSimpleBillPdf(doc, store);
     } else {
       downloadA4TaxInvoicePdf(doc, store);
     }
@@ -31,7 +37,7 @@ export function PrintPreviewModal({
 
   const handleBrowserPrint = () => {
     setPrintNotice(
-      'Print dialog requested. If your browser blocks printing inside an embedded preview, use "Download PDF" to save and print the invoice.'
+      'Print dialog requested. If your browser blocks printing inside an embedded preview, use "Download PDF" to save and print the bill.'
     );
     window.print();
   };
@@ -45,11 +51,22 @@ export function PrintPreviewModal({
     >
       <div className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              Tax Invoice Print &amp; PDF Preview
+              Bill Print &amp; PDF Preview
             </h2>
             <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-md">
+              <button
+                type="button"
+                onClick={() => onModeChange('simple')}
+                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  mode === 'simple'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Simple Bill
+              </button>
               <button
                 type="button"
                 onClick={() => onModeChange('a4')}
@@ -59,7 +76,7 @@ export function PrintPreviewModal({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                A4 Tax Invoice
+                GST / Tally A4
               </button>
               <button
                 type="button"

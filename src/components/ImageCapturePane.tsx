@@ -10,8 +10,8 @@ import {
   Image as ImageIcon,
   FileText,
   ScanSearch,
-  AlertTriangle,
   CheckCircle2,
+  Info,
 } from 'lucide-react';
 import {
   BillDetectionResult,
@@ -32,14 +32,14 @@ interface ImageCapturePaneProps {
   onImageSelected: (dataUrl: string, mimeType: string, label: string, hint?: string) => void;
   onClearImage: () => void;
   onHintChange: (hint: string) => void;
-  onAnalyze: (forceAnalyze?: boolean) => void;
+  onAnalyze: () => void;
 }
 
 const CATEGORY_LABELS: Record<DetectedImageCategory, string> = {
-  SUPPLIER_BILL: 'Printed / Digital Supplier Bill',
-  HANDWRITTEN_SLIP: 'Handwritten Order Slip',
+  SUPPLIER_BILL: 'Bill / Receipt Detected',
+  HANDWRITTEN_SLIP: 'Handwritten Slip / Note',
   PHYSICAL_ITEMS: 'Physical Counter Items',
-  NOT_A_BILL: 'Not a Bill or Retail Photo',
+  NOT_A_BILL: 'Best-Effort Extraction',
 };
 
 export function ImageCapturePane({
@@ -78,26 +78,25 @@ export function ImageCapturePane({
       const msg =
         err instanceof Error
           ? err.message
-          : 'Unable to prepare this file. Please choose a valid JPG, PNG, WebP, or PDF bill.';
+          : 'Unable to prepare this file. Please choose a valid image or PDF bill.';
       setLocalFileError(msg);
     }
   };
 
   const handleFile = (file: File) => {
-    const looksLikeImageOrPdf =
-      file.type.startsWith('image/') ||
-      file.type === 'application/pdf' ||
-      /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|pdf)$/i.test(file.name);
-
-    if (!looksLikeImageOrPdf) {
+    const clearlyNonMedia =
+      /\.(txt|csv|json|xml|zip|rar|7z|exe|dmg|apk|mp3|mp4|mov|doc|docx|xls|xlsx)$/i.test(
+        file.name
+      );
+    if (clearlyNonMedia) {
       setLocalFileError(
-        `"${file.name}" is not a supported bill format. Please upload a JPG, PNG, WebP image or a PDF GST invoice.`
+        `"${file.name}" is not an image or PDF. Please upload a photo, screenshot, or PDF bill.`
       );
       return;
     }
 
     if (file.size === 0) {
-      setLocalFileError(`"${file.name}" is empty (0 bytes). Please select a valid bill file.`);
+      setLocalFileError(`"${file.name}" is empty (0 bytes). Please select a valid file.`);
       return;
     }
 
@@ -158,7 +157,7 @@ export function ImageCapturePane({
             Bill &amp; Retail Image Detector
           </h2>
           <p className="text-xs text-slate-500 truncate">
-            Detects GST bills, handwritten kirana notes &amp; counter items
+            Works with simple cash memos, handwritten notes, GST bills &amp; counter photos
           </p>
         </div>
         {imageDataUrl && (
@@ -227,10 +226,10 @@ export function ImageCapturePane({
               <Upload className="w-5 h-5" />
             </div>
             <p className="text-sm font-medium text-slate-900">
-              Drop a retail photo, slip, or GST bill (Image or PDF)
+              Drop any bill, cash memo, slip, or photo here
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Invoice Detector verifies bill image automatically · JPG, PNG, WebP, PDF, or Ctrl+V
+              Creates simple or GST bills automatically · JPG, PNG, WebP, PDF, or Ctrl+V
             </p>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -291,70 +290,41 @@ export function ImageCapturePane({
               </span>
             </div>
 
-            {/* Bill Detector Verdict Banner */}
             {isAnalyzing && (
               <div className="p-2.5 rounded-md border border-teal-200 bg-teal-50/70 flex items-center gap-2 text-xs text-teal-900">
                 <ScanSearch className="w-4 h-4 text-teal-700 shrink-0" />
                 <span>
-                  <span className="font-semibold">Invoice Detector:</span> Inspecting image type and reading line items...
+                  <span className="font-semibold">Bill Detector:</span> Reading items &amp; creating bill...
                 </span>
               </div>
             )}
 
-            {!isAnalyzing && detectionResult && detectionResult.is_bill_or_retail_image && (
-              <div className="p-2.5 rounded-md border border-emerald-200 bg-emerald-50/70 text-xs text-emerald-950 space-y-0.5">
+            {!isAnalyzing && detectionResult && (
+              <div
+                className={`p-2.5 rounded-md border text-xs space-y-0.5 ${
+                  detectionResult.detected_category === 'NOT_A_BILL'
+                    ? 'border-slate-300 bg-slate-50 text-slate-800'
+                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                }`}
+              >
                 <div className="flex items-center gap-1.5 font-semibold">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  {detectionResult.detected_category === 'NOT_A_BILL' ? (
+                    <Info className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  )}
                   <span>
-                    Detected: {CATEGORY_LABELS[detectionResult.detected_category]} ·{' '}
+                    {CATEGORY_LABELS[detectionResult.detected_category]} ·{' '}
                     <span className="font-mono tabular-nums">
                       {Math.round((detectionResult.confidence || 0) * 100)}%
                     </span>
                   </span>
                 </div>
                 {detectionResult.detected_summary && (
-                  <p className="text-[11px] text-emerald-800 pl-5">
+                  <p className="text-[11px] opacity-85 pl-5">
                     {detectionResult.detected_summary}
                   </p>
                 )}
-              </div>
-            )}
-
-            {!isAnalyzing && detectionResult && !detectionResult.is_bill_or_retail_image && (
-              <div
-                role="alert"
-                className="p-3 rounded-md border border-amber-300 bg-amber-50 text-xs text-amber-950 space-y-2"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-1 min-w-0">
-                    <div className="font-semibold">
-                      Wrong / Non-Bill Image Detected
-                    </div>
-                    <p className="text-amber-900">{detectionResult.detected_summary}</p>
-                    {detectionResult.rejection_reason && (
-                      <p className="text-[11px] text-amber-800">
-                        {detectionResult.rejection_reason}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pl-6">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-2.5 py-1 text-[11px] font-medium bg-amber-800 text-white rounded hover:bg-amber-900"
-                  >
-                    Upload Another Bill
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAnalyze(true)}
-                    className="px-2.5 py-1 text-[11px] font-medium bg-white border border-amber-400 text-amber-900 rounded hover:bg-amber-100"
-                  >
-                    Force Extract Anyway
-                  </button>
-                </div>
               </div>
             )}
           </div>
@@ -387,7 +357,7 @@ export function ImageCapturePane({
         <div className="pt-2 border-t border-slate-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="doc-hint-select" className="text-xs font-medium text-slate-700">
-              Document Detection Mode
+              Bill Mode
             </label>
             <select
               id="doc-hint-select"
@@ -395,21 +365,22 @@ export function ImageCapturePane({
               onChange={(e) => onHintChange(e.target.value)}
               className="text-xs bg-white border border-slate-300 rounded-md px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             >
-              <option value="">Auto-detect (Recommended)</option>
+              <option value="">Auto-detect (Simple or GST)</option>
+              <option value="SIMPLE_BILL">Simple Bill / Cash Memo (No GST)</option>
               <option value="PHYSICAL_ITEMS">Physical Retail Items Photo</option>
               <option value="HANDWRITTEN_SLIP">Handwritten Counter Slip</option>
-              <option value="SUPPLIER_BILL">Printed / Handwritten Supplier Bill</option>
+              <option value="SUPPLIER_BILL">Printed / GST Supplier Bill</option>
             </select>
           </div>
 
           <button
             type="button"
             disabled={!imageDataUrl || isAnalyzing}
-            onClick={() => onAnalyze(false)}
+            onClick={onAnalyze}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
           >
             <span>
-              {isAnalyzing ? 'Detecting & Extracting Invoice...' : 'Detect Bill & Generate GST Invoice'}
+              {isAnalyzing ? 'Reading & Creating Bill...' : 'Create Bill / Invoice'}
             </span>
             {!isAnalyzing && <ArrowRight className="w-4 h-4" />}
           </button>
@@ -421,17 +392,17 @@ export function ImageCapturePane({
             >
               <div>
                 <span className="font-semibold">
-                  {localFileError ? 'File error: ' : 'Extraction failed: '}
+                  {localFileError ? 'File notice: ' : 'Extraction notice: '}
                 </span>
                 <span>{localFileError || error}</span>
               </div>
               {error && imageDataUrl && !isAnalyzing && (
                 <button
                   type="button"
-                  onClick={() => onAnalyze(false)}
+                  onClick={onAnalyze}
                   className="px-3 py-1 bg-red-700 text-white rounded text-[11px] font-medium hover:bg-red-800"
                 >
-                  Retry Detection &amp; Extraction
+                  Retry Extraction
                 </button>
               )}
             </div>

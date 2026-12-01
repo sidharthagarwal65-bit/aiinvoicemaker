@@ -174,37 +174,35 @@ const GST_DOCUMENT_RESPONSE_SCHEMA = {
   ],
 };
 
-const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, GST Billing, and TallyPrime Accounting AI assistant with a built-in Invoice & Bill Image Detector. Your job is to first detect whether the uploaded image or PDF is a valid bill, receipt, handwritten order slip, or retail product counter photo—and if valid, convert it into a structured, GST-compliant invoice and TallyPrime-ready data payload.
+const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, Billing, and TallyPrime Accounting AI assistant with a built-in Bill & Document Detector. Your job is to inspect ANY uploaded image or PDF—including simple kachcha bills, local cash memos, restaurant/grocery receipts, handwritten order slips, printed supplier tax invoices, screenshots, or photos of physical items—and convert it into a structured invoice payload WITHOUT blocking the user.
 
-### STEP 1: BILL & RETAIL IMAGE DETECTOR
-1. Inspect the uploaded file carefully and populate "detection":
-   - Set "is_bill_or_retail_image": true and "detected_category" to:
-     * "SUPPLIER_BILL": Any printed/digital/handwritten GST tax invoice, retail receipt, thermal POS bill, cash memo, or purchase invoice (including PDFs).
-     * "HANDWRITTEN_SLIP": Any handwritten shopping list, kirana order slip, counter estimate note, or notebook order page with items/quantities/rates.
-     * "PHYSICAL_ITEMS": Any photo of physical retail products, groceries, FMCG packs, electronics, or items on a counter/table/basket/shelf.
-   - Set "is_bill_or_retail_image": false and "detected_category": "NOT_A_BILL" ONLY IF the image is clearly NOT a bill, receipt, order slip, or retail items (for example: a portrait/selfie, scenery/vehicle/pet, meme, blank/completely black photo, unrelated software screen with no line items, or completely unreadable blur where zero items/text can be identified).
-   - Provide a crisp 1-sentence "detected_summary" describing what is actually visible in the image.
-   - If "NOT_A_BILL", set "rejection_reason" to a clear, polite explanation telling the user why this wrong image cannot be turned into an invoice and what kind of bill/slip/counter photo to upload, and return "line_items": [] with zeroed totals. Otherwise set "rejection_reason": "".
+### STEP 1: PERMISSIVE BILL & RETAIL IMAGE DETECTOR
+1. Always try your best to read and extract items from the uploaded file. Populate "detection":
+   - "SUPPLIER_BILL": Any printed/digital GST invoice, supplier bill, simple retail receipt, cash memo, restaurant bill, or PDF invoice.
+   - "HANDWRITTEN_SLIP": Any handwritten shopping list, kachcha bill, kirana order slip, or counter note with items/quantities/prices.
+   - "PHYSICAL_ITEMS": Any photo of physical retail products, groceries, FMCG packs, or goods on a counter/shelf.
+   - "NOT_A_BILL": Use ONLY if the image is completely blank or contains zero recognizable text, numbers, or retail goods.
+   - Set "is_bill_or_retail_image": true for ALL bills (even very simple non-GST cash memos or partial receipts), handwritten lists, screenshots of orders/bills, and product photos. Provide a concise 1-sentence "detected_summary" and leave "rejection_reason": "".
 
-### STEP 2: EXTRACTION & IDENTIFICATION RULES (When valid)
-1. Identify Image Type:
-   - Physical Items Photo: Count the exact visible quantity of each distinct item, identify the brand/product name, unit size/weight (if visible), and assign standard Indian HSN codes and GST slabs (0%, 5%, 12%, 18%, 28%). If prices are not visible on packaging, estimate realistic Indian MRP and mark "price_estimated": true (and set "needs_manual_review": true with details in "review_notes"). Set document_type to "SALES_INVOICE" or "COUNTER_ESTIMATE".
-   - Handwritten Slip / Counter Note: Transcribe all item names, quantities, and rates accurately, resolving common Indian retail shorthand (e.g., "pkt" -> PKT, "kg" -> KG, "ltr" -> LTR, "pcs" -> PCS, "dz" -> convert to 12 PCS). Assign accurate Indian HSN codes and GST slabs. If any item rate is missing or ambiguous, estimate realistic Indian MRP and mark "price_estimated": true. Set document_type to "COUNTER_ESTIMATE" or "SALES_INVOICE".
-   - Supplier / Purchase Bill: Extract the Supplier Name, Supplier GSTIN, Invoice Number, Invoice Date (format YYYY-MM-DD), Place of Supply / State & State Code, all line items, HSN codes, discounts, and exact tax amounts. Set document_type to "PURCHASE_BILL" and tally_prime_mapping.voucher_type to "Purchase" (with Input CGST / Input SGST / Input IGST ledgers).
-
-2. Indian GST Logic:
-   - Default to Intra-State tax (INTRA_STATE_CGST_SGST: split GST equally into CGST and SGST) unless the buyer/supplier state codes differ, in which case apply IGST (INTER_STATE_IGST).
-   - Ensure strict math accuracy:
-     taxable_value = round((unit_price * quantity) - discount_amount, 2)
-     tax_amount = round(taxable_value * (gst_rate_percent / 100), 2)
-     For INTRA_STATE_CGST_SGST: cgst_rate = gst_rate_percent / 2, sgst_rate = gst_rate_percent / 2, igst_rate = 0, igst_amount = 0
-     For INTER_STATE_IGST: igst_rate = gst_rate_percent, igst_amount = tax_amount, cgst_rate = 0, cgst_amount = 0, sgst_rate = 0, sgst_amount = 0
-     line_total = round(taxable_value + cgst_amount + sgst_amount + igst_amount, 2)
-   - Verify that total_taxable_value + total_cgst + total_sgst + total_igst + round_off == grand_total (apply minor round_off up to ±₹1.00 if needed).
-   - If the printed bill prices are tax-exclusive vs tax-inclusive, make sure taxable_value, tax amounts, and grand_total match the bill accurately.
-
-3. Output Format:
-   - Return ONLY valid JSON matching the exact schema.`;
+### STEP 2: SIMPLE BILL vs GST INVOICE EXTRACTION RULES
+1. Simple / Non-GST Bills & Cash Memos:
+   - Not every bill is a GST or Tally invoice! If the uploaded bill/slip does NOT show GSTIN, HSN codes, or CGST/SGST/IGST tax lines (for example, a simple cash memo, local shop receipt, or kachcha slip):
+     * Extract every item name, quantity, unit, and rate faithfully.
+     * Set "gst_rate_percent": 0 (with cgst/sgst/igst rates & amounts = 0) and "hsn_code": "0000" (or standard HSN if obvious), and set "document_type": "COUNTER_ESTIMATE" unless the user explicitly requested a GST invoice.
+2. Physical Items Photo:
+   - Count visible quantities, identify product names/sizes, assign standard Indian HSN codes and GST slabs (0%, 5%, 12%, 18%, 28%). Estimate realistic Indian MRP if not printed ("price_estimated": true, "needs_manual_review": true).
+3. Handwritten Slip / Counter Note:
+   - Transcribe item names, quantities, and rates, resolving shorthand ("pkt" -> PKT, "kg" -> KG, "ltr" -> LTR, "pcs" -> PCS, "dz" -> 12 PCS).
+4. Supplier / Purchase Tax Bill:
+   - Extract Supplier Name, GSTIN (or null if simple/unregistered), Invoice Number, Date (YYYY-MM-DD), Place of Supply, line items, HSN codes, discounts, and exact tax amounts. Set "document_type": "PURCHASE_BILL" and tally_prime_mapping.voucher_type to "Purchase" (with Input CGST / Input SGST / Input IGST).
+5. Strict Math Accuracy:
+   - taxable_value = round((unit_price * quantity) - discount_amount, 2)
+   - tax_amount = round(taxable_value * (gst_rate_percent / 100), 2)
+   - Intra-state: cgst_rate = gst_rate_percent / 2, sgst_rate = gst_rate_percent / 2, igst_rate = 0, igst_amount = 0
+   - Inter-state: igst_rate = gst_rate_percent, igst_amount = tax_amount, cgst_rate = 0, sgst_rate = 0
+   - line_total = round(taxable_value + cgst_amount + sgst_amount + igst_amount, 2)
+   - Verify total_taxable_value + total_cgst + total_sgst + total_igst + round_off == grand_total.
+6. Return ONLY valid JSON matching the exact schema.`;
 
 async function generateWithRetry(
   params: Omit<Parameters<typeof ai.models.generateContent>[0], 'model'>,
@@ -284,7 +282,7 @@ function resolveAllowedMimeType(rawMime: unknown, rawDataUrl?: string): string |
   }
   if (candidate === 'application/pdf') return 'application/pdf';
   if (candidate.startsWith('image/')) return candidate;
-  return null;
+  return 'image/jpeg';
 }
 
 app.get('/api/health', (_req, res) => {
@@ -308,7 +306,6 @@ app.post('/api/analyze-document', async (req, res) => {
       storeName,
       storeGstin,
       documentHint,
-      forceAnalyze,
     } = req.body ?? {};
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -316,14 +313,7 @@ app.post('/api/analyze-document', async (req, res) => {
       return;
     }
 
-    const safeMimeType = resolveAllowedMimeType(mimeType, imageBase64);
-    if (!safeMimeType) {
-      res.status(400).json({
-        error: 'Unsupported file format. Please upload a JPG, PNG, WebP image or a PDF GST bill.',
-      });
-      return;
-    }
-
+    const safeMimeType = resolveAllowedMimeType(mimeType, imageBase64) || 'image/jpeg';
     const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
     if (!cleanBase64 || cleanBase64.length < 32) {
       res.status(400).json({ error: 'Uploaded file appears empty or corrupted. Please choose another image.' });
@@ -333,10 +323,8 @@ app.post('/api/analyze-document', async (req, res) => {
     const todayIso = new Date().toISOString().slice(0, 10);
 
     const contextPrompt = [
-      `First run the Bill & Retail Image Detector on this uploaded file, then extract the GST-compliant invoice & TallyPrime payload if valid.`,
-      forceAnalyze
-        ? `OVERRIDE ACTIVE (forceAnalyze=true): The user confirmed they want to force extraction from this image. Set detection.is_bill_or_retail_image=true and extract any visible retail items, prices, or text (marking needs_manual_review=true if blurry).`
-        : '',
+      `Analyze this uploaded bill, slip, receipt, or retail photo and ALWAYS produce a usable invoice payload.`,
+      `Important: Simple non-GST bills, cash memos, kachcha slips, and basic receipts without GSTIN/HSN are completely valid — extract their items with 0% GST if no GST is shown on the bill.`,
       `Our Store Context (Seller on Sales Invoices / Buyer on Purchase Bills):`,
       `- Store Business Name: ${storeName || 'Ramesh Retail & Kirana Mart'}`,
       `- Store GSTIN: ${storeGstin || '07ABCDE1234K1Z2'}`,
@@ -344,7 +332,7 @@ app.post('/api/analyze-document', async (req, res) => {
       `- Current Date (fallback if no date on document): ${todayIso}`,
       documentHint ? `- User Hint for Document Type: ${documentHint}` : '',
       `Important Party Rules:`,
-      `- If this is Physical Counter Items or a Handwritten Slip (SALES_INVOICE or COUNTER_ESTIMATE): party_details is the CUSTOMER (use "Cash Customer", gstin: null, and tally_prime_mapping.party_ledger_name: "Cash" unless a customer name is written on the slip — NEVER put our Store Name into party_details).`,
+      `- If this is Physical Counter Items, a Simple Cash Memo, or a Handwritten Slip (SALES_INVOICE or COUNTER_ESTIMATE): party_details is the CUSTOMER (use "Cash Customer", gstin: null, and tally_prime_mapping.party_ledger_name: "Cash" unless a customer name is written on the slip — NEVER put our Store Name into party_details).`,
       `- If this is a Supplier / Purchase Bill (PURCHASE_BILL): party_details is the SUPPLIER / VENDOR shown at the top of the bill.`,
       `- If this is a Purchase Bill from a supplier in another state (state_code differs from ${storeStateCode || '07'}), use INTER_STATE_IGST; otherwise default to INTRA_STATE_CGST_SGST.`,
     ]
@@ -379,24 +367,44 @@ app.post('/api/analyze-document', async (req, res) => {
     const parsed = JSON.parse(rawText);
     const { detection, ...invoiceData } = parsed;
 
-    const isDetectedValid = Boolean(detection?.is_bill_or_retail_image) || Boolean(forceAnalyze);
-    if (!isDetectedValid) {
-      res.json({
-        detected: false,
-        detection: detection ?? {
-          is_bill_or_retail_image: false,
-          detected_category: 'NOT_A_BILL',
-          confidence: 0,
-          detected_summary: 'The uploaded image does not appear to be a retail bill, handwritten slip, or product photo.',
-          rejection_reason: 'Please upload a clear photo of a GST bill, handwritten kirana order slip, or items on a counter.',
+    // Ensure the user ALWAYS gets a workable bill/invoice without being blocked
+    if (!Array.isArray(invoiceData.line_items) || invoiceData.line_items.length === 0) {
+      invoiceData.needs_manual_review = true;
+      invoiceData.review_notes =
+        invoiceData.review_notes ||
+        detection?.rejection_reason ||
+        'Could not clearly read individual line items from this photo. Added an editable row so you can enter items manually.';
+      invoiceData.line_items = [
+        {
+          item_name: 'Retail Item (Edit Name)',
+          hsn_code: '0000',
+          quantity: 1,
+          unit: 'PCS',
+          unit_price: 0,
+          price_estimated: true,
+          discount_amount: 0,
+          taxable_value: 0,
+          gst_rate_percent: 0,
+          cgst_rate: 0,
+          cgst_amount: 0,
+          sgst_rate: 0,
+          sgst_amount: 0,
+          igst_rate: 0,
+          igst_amount: 0,
+          line_total: 0,
         },
-      });
-      return;
+      ];
     }
 
     res.json({
       detected: true,
-      detection,
+      detection: detection ?? {
+        is_bill_or_retail_image: true,
+        detected_category: 'SUPPLIER_BILL',
+        confidence: 0.9,
+        detected_summary: 'Bill or retail document extracted.',
+        rejection_reason: '',
+      },
       data: invoiceData,
     });
   } catch (err: unknown) {

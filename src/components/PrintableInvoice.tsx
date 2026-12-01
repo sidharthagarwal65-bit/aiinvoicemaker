@@ -2,7 +2,7 @@ import React from 'react';
 import { GstDocument, StoreProfile } from '../types/gst';
 import { computeHsnSummary, formatINR, numberToIndianWords, round2 } from '../utils/gstMath';
 
-export type PrintLayoutMode = 'a4' | 'thermal';
+export type PrintLayoutMode = 'simple' | 'a4' | 'thermal';
 
 interface PrintableInvoiceProps {
   doc: GstDocument;
@@ -42,6 +42,108 @@ export function InvoiceSheetContent({ doc, store, mode = 'a4' }: PrintableInvoic
   const buyerState = isPurchase
     ? `${store.state}, Code : ${store.state_code}`
     : `${doc.party_details.state}, Code : ${doc.party_details.state_code}`;
+
+  if (mode === 'simple') {
+    return (
+      <div className="w-full max-w-[680px] mx-auto bg-white text-slate-900 p-4 sm:p-6 text-xs leading-relaxed">
+        <div className="text-center border-b border-slate-300 pb-3">
+          <div className="font-display font-bold text-lg text-slate-900">{supplierName}</div>
+          <div className="text-[11px] text-slate-600 mt-0.5">
+            {supplierAddress}
+            {!isPurchase && store.phone ? ` · Ph: ${store.phone}` : ''}
+          </div>
+          <div className="mt-2 font-semibold uppercase tracking-wide text-xs text-teal-800">
+            Retail Bill / Cash Memo
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 py-3 border-b border-slate-200 text-xs">
+          <div>
+            <span className="text-slate-500">Customer / Party: </span>
+            <span className="font-semibold text-slate-900">{buyerName}</span>
+          </div>
+          <div className="font-mono text-[11px] text-slate-700">
+            Bill No: <span className="font-semibold">{doc.invoice_meta.invoice_number}</span> · Date:{' '}
+            <span className="font-semibold">{doc.invoice_meta.invoice_date}</span>
+          </div>
+        </div>
+
+        <table className="w-full border-collapse my-3 text-xs">
+          <thead>
+            <tr className="border-b-2 border-slate-300 bg-slate-50 text-[11px] font-semibold text-slate-700">
+              <th className="py-2 px-2 text-center w-8">#</th>
+              <th className="py-2 px-2 text-left">Item Description</th>
+              <th className="py-2 px-2 text-right w-20">Qty</th>
+              <th className="py-2 px-2 text-right w-24">Rate (₹)</th>
+              <th className="py-2 px-2 text-right w-28">Amount (₹)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {doc.line_items.map((item, idx) => (
+              <tr key={idx}>
+                <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-500">
+                  {idx + 1}
+                </td>
+                <td className="py-2 px-2 font-medium text-slate-900">{item.item_name}</td>
+                <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                  {item.quantity} {item.unit}
+                </td>
+                <td className="py-2 px-2 text-right font-mono tabular-nums">
+                  {item.unit_price.toFixed(2)}
+                </td>
+                <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold">
+                  {item.line_total.toFixed(2)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="border-t border-slate-300 pt-3 flex flex-col sm:flex-row justify-between gap-4">
+          <div className="text-[11px] text-slate-600 space-y-1">
+            <div>
+              <span className="font-semibold text-slate-800">Amount in Words:</span>{' '}
+              {numberToIndianWords(doc.totals.grand_total)}
+            </div>
+            {store.upi_id && (
+              <div className="font-mono text-slate-700">UPI ID: {store.upi_id}</div>
+            )}
+          </div>
+
+          <div className="w-full sm:w-56 space-y-1 text-xs">
+            {totalTax > 0 && (
+              <>
+                <div className="flex justify-between text-slate-600">
+                  <span>Subtotal</span>
+                  <span className="font-mono tabular-nums">
+                    {formatINR(doc.totals.total_taxable_value)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>GST Total</span>
+                  <span className="font-mono tabular-nums">{formatINR(totalTax)}</span>
+                </div>
+              </>
+            )}
+            {Math.abs(doc.totals.round_off) > 0 && (
+              <div className="flex justify-between text-slate-500">
+                <span>Round Off</span>
+                <span className="font-mono tabular-nums">{doc.totals.round_off.toFixed(2)}</span>
+              </div>
+            )}
+            <div className="flex justify-between font-bold text-sm border-t border-slate-300 pt-1.5 text-slate-900">
+              <span>Grand Total</span>
+              <span className="font-mono tabular-nums">{formatINR(doc.totals.grand_total)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="text-center text-[10px] text-slate-500 mt-6 pt-3 border-t border-slate-200">
+          Thank you for your business!
+        </div>
+      </div>
+    );
+  }
 
   if (mode === 'thermal') {
     return (

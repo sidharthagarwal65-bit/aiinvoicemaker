@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Printer, Save, Check, Plus, FileText, Download, AlertTriangle } from 'lucide-react';
+import { Menu, Printer, Save, Check, Plus, FileText, Download } from 'lucide-react';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
 import { ImageCapturePane } from './components/ImageCapturePane';
 import { InvoiceEditor } from './components/InvoiceEditor';
@@ -10,6 +10,7 @@ import { HsnDirectoryView } from './components/HsnDirectoryView';
 import { StoreProfileView } from './components/StoreProfileView';
 import { PrintableInvoice, PrintLayoutMode } from './components/PrintableInvoice';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   BillDetectionResult,
   DEFAULT_STORE_PROFILE,
@@ -19,7 +20,7 @@ import {
 } from './types/gst';
 import { recalculateInvoice } from './utils/gstMath';
 import { compressImageDataUrl } from './utils/imageCompress';
-import { downloadA4TaxInvoicePdf } from './utils/invoicePdf';
+import { downloadA4TaxInvoicePdf, downloadSimpleBillPdf } from './utils/invoicePdf';
 
 type OutputTab = 'invoice' | 'tally' | 'json';
 
@@ -148,8 +149,7 @@ export default function App() {
   const analyzeImagePayload = async (
     targetDataUrl: string,
     targetMimeType: string,
-    targetHint?: string,
-    forceAnalyze = false
+    targetHint?: string
   ) => {
     setIsAnalyzing(true);
     setAnalyzeError(null);
@@ -171,7 +171,6 @@ export default function App() {
           storeStateName: storeProfile.state,
           storeStateCode: storeProfile.state_code,
           documentHint: targetHint || undefined,
-          forceAnalyze,
         }),
       });
 
@@ -200,16 +199,14 @@ export default function App() {
         setDetectionResult(payload.detection);
       }
 
-      if (payload.detected === false) {
-        setActiveDoc(null);
-        return;
-      }
-
       if (!payload?.data) {
         throw new Error('Server returned an invalid invoice payload.');
       }
 
       const normalized = recalculateInvoice(payload.data);
+      const totalTax =
+        normalized.totals.total_cgst + normalized.totals.total_sgst + normalized.totals.total_igst;
+      setPrintMode(totalTax === 0 ? 'simple' : 'a4');
       setActiveDoc(normalized);
       setOutputTab('invoice');
       if (window.innerWidth < 1280) {
@@ -219,7 +216,7 @@ export default function App() {
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Detection & Extraction.');
+        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Extraction.');
       } else {
         const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
         setAnalyzeError(msg);
@@ -297,9 +294,9 @@ export default function App() {
     setOutputTab('invoice');
   };
 
-  const handleAnalyze = (forceAnalyze = false) => {
+  const handleAnalyze = () => {
     if (!imageDataUrl) return;
-    void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint, forceAnalyze);
+    void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint);
   };
 
   const handleSaveToRegister = () => {
@@ -356,7 +353,8 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={handleResetWorkspace}
@@ -401,8 +399,8 @@ export default function App() {
                   <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
                     {(
                       [
-                        ['invoice', 'GST Invoice'],
-                        ['tally', 'TallyPrime Invoice'],
+                        ['invoice', 'Bill / GST Invoice'],
+                        ['tally', 'TallyPrime View'],
                         ['json', 'JSON Payload'],
                       ] as const
                     ).map(([key, label]) => (
@@ -443,11 +441,21 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => downloadA4TaxInvoicePdf(activeDoc, storeProfile)}
+                        onClick={() => {
+                          const totalTax =
+                            activeDoc.totals.total_cgst +
+                            activeDoc.totals.total_sgst +
+                            activeDoc.totals.total_igst;
+                          if (totalTax === 0 || printMode === 'simple') {
+                            downloadSimpleBillPdf(activeDoc, storeProfile);
+                          } else {
+                            downloadA4TaxInvoicePdf(activeDoc, storeProfile);
+                          }
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download Tally PDF</span>
+                        <span>Download Bill PDF</span>
                       </button>
                       <button
                         type="button"
@@ -487,39 +495,6 @@ export default function App() {
                             <div className="h-3.5 w-20 bg-slate-100 rounded animate-pulse" />
                           </div>
                         ))}
-                      </div>
-                    </div>
-                  ) : !activeDoc && detectionResult && !detectionResult.is_bill_or_retail_image ? (
-                    <div className="py-14 px-4 text-center">
-                      <div className="mx-auto w-11 h-11 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 mb-3">
-                        <AlertTriangle className="w-5 h-5" />
-                      </div>
-                      <h3 className="font-display text-sm font-semibold text-slate-900">
-                        Invoice Detector: Wrong or Non-Bill Image
-                      </h3>
-                      <p className="text-xs text-slate-700 mt-1.5 max-w-md mx-auto leading-relaxed">
-                        {detectionResult.detected_summary}
-                      </p>
-                      {detectionResult.rejection_reason && (
-                        <p className="text-xs text-amber-800 mt-1.5 max-w-md mx-auto leading-relaxed">
-                          {detectionResult.rejection_reason}
-                        </p>
-                      )}
-                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => handleAnalyze(true)}
-                          className="px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800"
-                        >
-                          Process Anyway (Force Extract)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveDoc(createBlankInvoice(storeProfile))}
-                          className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
-                        >
-                          Create Manual GST Invoice
-                        </button>
                       </div>
                     </div>
                   ) : !activeDoc ? (
@@ -613,6 +588,7 @@ export default function App() {
       )}
 
       {activeDoc && <PrintableInvoice doc={activeDoc} store={storeProfile} mode={printMode} />}
+      <OfflineIndicator />
     </div>
   );
 }

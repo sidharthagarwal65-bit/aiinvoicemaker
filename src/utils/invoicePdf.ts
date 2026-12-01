@@ -601,3 +601,133 @@ export function downloadThermalPosPdf(doc: GstDocument, store: StoreProfile): vo
   const safeName = doc.invoice_meta.invoice_number.replace(/[^a-zA-Z0-9_-]/g, '_');
   pdf.save(`${safeName}_Thermal_POS.pdf`);
 }
+
+export function downloadSimpleBillPdf(doc: GstDocument, store: StoreProfile): void {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const margin = 14;
+  const contentW = pageWidth - margin * 2;
+  const isPurchase = doc.document_type === 'PURCHASE_BILL';
+  const totalTax = round2(doc.totals.total_cgst + doc.totals.total_sgst + doc.totals.total_igst);
+
+  // Clean Simple Retail Bill Header
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(14);
+  pdf.text(isPurchase ? doc.party_details.name : store.business_name, pageWidth / 2, 16, {
+    align: 'center',
+  });
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.5);
+  pdf.setTextColor(71, 85, 105);
+  const subLine = isPurchase
+    ? `${doc.party_details.state} (${doc.party_details.state_code})`
+    : [store.address, store.phone ? `Ph: ${store.phone}` : ''].filter(Boolean).join(' · ');
+  pdf.text(subLine, pageWidth / 2, 21.5, { align: 'center', maxWidth: contentW });
+
+  pdf.setTextColor(15, 23, 42);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10.5);
+  pdf.text('RETAIL BILL / CASH MEMO', pageWidth / 2, 29, { align: 'center' });
+
+  pdf.setDrawColor(203, 213, 225);
+  pdf.setLineWidth(0.3);
+  pdf.line(margin, 32, margin + contentW, 32);
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  pdf.text(`Bill To: ${isPurchase ? store.business_name : doc.party_details.name}`, margin, 38);
+  pdf.text(`Bill No: ${doc.invoice_meta.invoice_number}`, margin + contentW, 38, {
+    align: 'right',
+  });
+  pdf.text(
+    `Date: ${doc.invoice_meta.invoice_date}`,
+    margin + contentW,
+    43,
+    { align: 'right' }
+  );
+
+  autoTable(pdf, {
+    startY: 48,
+    margin: { left: margin, right: margin },
+    theme: 'striped',
+    styles: {
+      font: 'helvetica',
+      fontSize: 9,
+      cellPadding: 2.5,
+      textColor: [15, 23, 42],
+    },
+    headStyles: {
+      fillColor: [15, 118, 110],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      1: { halign: 'left' },
+      2: { halign: 'right', cellWidth: 24 },
+      3: { halign: 'right', cellWidth: 24 },
+      4: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
+    },
+    head: [['#', 'Item Description', 'Qty', 'Rate (Rs.)', 'Amount (Rs.)']],
+    body: doc.line_items.map((item, idx) => [
+      String(idx + 1),
+      item.item_name,
+      `${item.quantity} ${item.unit}`,
+      formatNumberIN(item.unit_price),
+      formatNumberIN(item.line_total),
+    ]),
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let curY = ((pdf as any).lastAutoTable?.finalY ?? 95) + 6;
+  const summaryX = margin + contentW - 68;
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  if (totalTax > 0) {
+    pdf.text('Subtotal (Taxable):', summaryX, curY);
+    pdf.text(`Rs. ${formatNumberIN(doc.totals.total_taxable_value)}`, margin + contentW, curY, {
+      align: 'right',
+    });
+    curY += 5;
+    pdf.text('GST Total:', summaryX, curY);
+    pdf.text(`Rs. ${formatNumberIN(totalTax)}`, margin + contentW, curY, { align: 'right' });
+    curY += 5;
+  }
+
+  if (Math.abs(doc.totals.round_off) > 0) {
+    pdf.text('Round Off:', summaryX, curY);
+    pdf.text(doc.totals.round_off.toFixed(2), margin + contentW, curY, { align: 'right' });
+    curY += 5;
+  }
+
+  pdf.setDrawColor(15, 23, 42);
+  pdf.line(summaryX, curY, margin + contentW, curY);
+  curY += 5.5;
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(11);
+  pdf.text('Grand Total:', summaryX, curY);
+  pdf.text(`Rs. ${formatNumberIN(doc.totals.grand_total)}`, margin + contentW, curY, {
+    align: 'right',
+  });
+
+  curY += 9;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.5);
+  pdf.text(`In Words: ${numberToIndianWords(doc.totals.grand_total)}`, margin, curY, {
+    maxWidth: contentW,
+  });
+
+  curY += 12;
+  pdf.setTextColor(100, 116, 139);
+  pdf.setFontSize(8);
+  if (store.upi_id) {
+    pdf.text(`UPI Payment ID: ${store.upi_id}`, margin, curY);
+  }
+  pdf.text('Thank you for your business!', margin + contentW, curY, { align: 'right' });
+
+  const safeName = doc.invoice_meta.invoice_number.replace(/[^a-zA-Z0-9_-]/g, '_');
+  pdf.save(`${safeName}_Simple_Bill.pdf`);
+}
+

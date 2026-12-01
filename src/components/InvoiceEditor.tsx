@@ -264,7 +264,24 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
           <span className="text-xs font-semibold text-slate-800">
             Line Items ({doc.line_items.length})
           </span>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                updateDoc({
+                  ...doc,
+                  document_type: 'COUNTER_ESTIMATE',
+                  line_items: doc.line_items.map((item) => ({
+                    ...item,
+                    gst_rate_percent: 0,
+                  })),
+                })
+              }
+              title="Convert to a simple non-GST retail bill / cash memo (0% tax on all rows)"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <span>Simple Bill (0% GST)</span>
+            </button>
             <button
               type="button"
               onClick={() => onChange(convertPricesInclusiveToExclusive(doc))}
