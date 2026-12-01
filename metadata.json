@@ -1,0 +1,6 @@
+{
+  "name": "VyaparLedger — GST POS & TallyPrime AI",
+  "description": "Indian Retail POS, GST Billing, and TallyPrime Accounting AI assistant that converts counter item photos, handwritten slips, and supplier bills into structured GST invoices and TallyPrime vouchers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
