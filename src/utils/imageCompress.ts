@@ -23,12 +23,16 @@ export async function compressImageDataUrl(rawDataUrl: string): Promise<Prepared
   const MAX_IMAGE_DIMENSION = 1600;
   const JPEG_QUALITY = 0.86;
 
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       const { naturalWidth: w, naturalHeight: h } = img;
       if (!w || !h) {
-        reject(new Error('Image has zero dimensions or could not be decoded. Please upload a valid JPG, PNG, or WebP bill image.'));
+        resolve({
+          dataUrl: rawDataUrl,
+          mimeType: detectedMime.startsWith('image/') ? detectedMime : 'image/jpeg',
+          isPdf: false,
+        });
         return;
       }
       const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(w, h));
@@ -54,15 +58,11 @@ export async function compressImageDataUrl(rawDataUrl: string): Promise<Prepared
       resolve({ dataUrl: compressed, mimeType: 'image/jpeg', isPdf: false });
     };
     img.onerror = () => {
-      if (detectedMime === 'image/heic' || detectedMime === 'image/heif') {
-        resolve({ dataUrl: rawDataUrl, mimeType: detectedMime, isPdf: false });
-        return;
-      }
-      reject(
-        new Error(
-          'Could not read this file as an image. Please upload a valid JPG, PNG, WebP, or PDF bill.'
-        )
-      );
+      resolve({
+        dataUrl: rawDataUrl,
+        mimeType: detectedMime.startsWith('image/') ? detectedMime : 'image/jpeg',
+        isPdf: false,
+      });
     };
     img.src = rawDataUrl;
   });

@@ -33,6 +33,8 @@ interface ImageCapturePaneProps {
   onClearImage: () => void;
   onHintChange: (hint: string) => void;
   onAnalyze: () => void;
+  onCreateFromText: (text: string) => void;
+  onCreateBlankManual: () => void;
 }
 
 const CATEGORY_LABELS: Record<DetectedImageCategory, string> = {
@@ -54,6 +56,8 @@ export function ImageCapturePane({
   onClearImage,
   onHintChange,
   onAnalyze,
+  onCreateFromText,
+  onCreateBlankManual,
 }: ImageCapturePaneProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -63,6 +67,7 @@ export function ImageCapturePane({
   const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const [localFileError, setLocalFileError] = useState<string | null>(null);
+  const [quickText, setQuickText] = useState('');
 
   const isPdf = imageMimeType === 'application/pdf';
 
@@ -83,20 +88,34 @@ export function ImageCapturePane({
     }
   };
 
-  const handleFile = (file: File) => {
-    const clearlyNonMedia =
-      /\.(txt|csv|json|xml|zip|rar|7z|exe|dmg|apk|mp3|mp4|mov|doc|docx|xls|xlsx)$/i.test(
-        file.name
-      );
-    if (clearlyNonMedia) {
-      setLocalFileError(
-        `"${file.name}" is not an image or PDF. Please upload a photo, screenshot, or PDF bill.`
-      );
+  const handleFile = async (file: File) => {
+    if (file.size === 0) {
+      setLocalFileError(`"${file.name}" is empty (0 bytes). Please select a valid file.`);
       return;
     }
 
-    if (file.size === 0) {
-      setLocalFileError(`"${file.name}" is empty (0 bytes). Please select a valid file.`);
+    if (file.type.startsWith('text/') || /\.(txt|csv)$/i.test(file.name)) {
+      try {
+        const text = await file.text();
+        if (text.trim()) {
+          setLocalFileError(null);
+          onCreateFromText(text);
+          return;
+        }
+      } catch {
+        setLocalFileError(`Could not read text from "${file.name}".`);
+        return;
+      }
+    }
+
+    const clearlyUnsupportedBinary =
+      !file.type.startsWith('image/') &&
+      file.type !== 'application/pdf' &&
+      /\.(zip|rar|7z|exe|dmg|apk|mp3|mp4|mov)$/i.test(file.name);
+    if (clearlyUnsupportedBinary) {
+      setLocalFileError(
+        `"${file.name}" is a video/archive file. Please pick an image, PDF, or text list.`
+      );
       return;
     }
 
@@ -107,7 +126,7 @@ export function ImageCapturePane({
     };
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        void processRawDataUrl(reader.result, file.name);
+        void processRawDataUrl(reader.result, file.name || 'Uploaded Bill');
       }
     };
     reader.readAsDataURL(file);
@@ -229,7 +248,7 @@ export function ImageCapturePane({
               Drop any bill, cash memo, slip, or photo here
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Creates simple or GST bills automatically · JPG, PNG, WebP, PDF, or Ctrl+V
+              Creates simple or GST bills automatically · JPG, PNG, WebP, PDF, TXT/CSV, or Ctrl+V
             </p>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -333,11 +352,11 @@ export function ImageCapturePane({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,.pdf,application/pdf"
+          accept="image/*,.pdf,application/pdf,text/plain,.txt,.csv"
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) handleFile(file);
+            if (file) void handleFile(file);
             e.target.value = '';
           }}
         />
@@ -349,7 +368,7 @@ export function ImageCapturePane({
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) handleFile(file);
+            if (file) void handleFile(file);
             e.target.value = '';
           }}
         />
@@ -396,17 +415,54 @@ export function ImageCapturePane({
                 </span>
                 <span>{localFileError || error}</span>
               </div>
-              {error && imageDataUrl && !isAnalyzing && (
+              <div className="flex flex-wrap items-center gap-2">
+                {error && imageDataUrl && !isAnalyzing && (
+                  <button
+                    type="button"
+                    onClick={onAnalyze}
+                    className="px-3 py-1 bg-red-700 text-white rounded text-[11px] font-medium hover:bg-red-800"
+                  >
+                    Retry Extraction
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onAnalyze}
-                  className="px-3 py-1 bg-red-700 text-white rounded text-[11px] font-medium hover:bg-red-800"
+                  onClick={onCreateBlankManual}
+                  className="px-3 py-1 bg-white border border-red-300 text-red-900 rounded text-[11px] font-medium hover:bg-red-100"
                 >
-                  Retry Extraction
+                  Make Blank Bill Manually
                 </button>
-              )}
+              </div>
             </div>
           )}
+        </div>
+
+        <div className="pt-3 border-t border-slate-200 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="quick-text-bill" className="text-xs font-medium text-slate-700">
+              Quick Bill from Text / Item List
+            </label>
+            <span className="text-[11px] text-slate-500">Works offline</span>
+          </div>
+          <textarea
+            id="quick-text-bill"
+            rows={2}
+            value={quickText}
+            onChange={(e) => setQuickText(e.target.value)}
+            placeholder="e.g. 2kg Basmati Rice 240, 3pkt Maggi 42, Milk 1ltr 60"
+            className="w-full text-xs bg-slate-50 border border-slate-300 rounded-md px-2.5 py-2 text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 focus:bg-white"
+          />
+          <button
+            type="button"
+            disabled={!quickText.trim()}
+            onClick={() => {
+              if (!quickText.trim()) return;
+              onCreateFromText(quickText);
+            }}
+            className="w-full px-3 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition-colors"
+          >
+            Make Bill from Text
+          </button>
         </div>
 
         <div className="pt-3 border-t border-slate-200">

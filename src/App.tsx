@@ -18,7 +18,7 @@ import {
   SavedVoucher,
   StoreProfile,
 } from './types/gst';
-import { recalculateInvoice } from './utils/gstMath';
+import { parseQuickTextBill, recalculateInvoice } from './utils/gstMath';
 import { compressImageDataUrl } from './utils/imageCompress';
 import { downloadA4TaxInvoicePdf, downloadSimpleBillPdf } from './utils/invoicePdf';
 
@@ -27,10 +27,11 @@ type OutputTab = 'invoice' | 'tally' | 'json';
 const STORAGE_PROFILE_KEY = 'vyaparledger_store_profile_v1';
 const STORAGE_VOUCHERS_KEY = 'vyaparledger_saved_vouchers_v1';
 
-function createBlankInvoice(store: StoreProfile): GstDocument {
+function createBlankInvoice(store: StoreProfile, simple = false): GstDocument {
   const today = new Date().toISOString().slice(0, 10);
+  const gstRate = simple ? 0 : 18;
   return recalculateInvoice({
-    document_type: 'SALES_INVOICE',
+    document_type: simple ? 'COUNTER_ESTIMATE' : 'SALES_INVOICE',
     confidence_score: 1,
     needs_manual_review: false,
     review_notes: '',
@@ -41,42 +42,42 @@ function createBlankInvoice(store: StoreProfile): GstDocument {
       state_code: store.state_code,
     },
     invoice_meta: {
-      invoice_number: `${store.default_invoice_prefix}-001`,
+      invoice_number: `${store.default_invoice_prefix}-${String(Date.now()).slice(-3)}`,
       invoice_date: today,
       tax_type: 'INTRA_STATE_CGST_SGST',
     },
     line_items: [
       {
-        item_name: 'Sample Retail Item',
-        hsn_code: '21069099',
+        item_name: simple ? 'Retail Item' : 'Sample Retail Item',
+        hsn_code: simple ? '0000' : '21069099',
         quantity: 1,
         unit: 'PCS',
-        unit_price: 100,
+        unit_price: simple ? 0 : 100,
         price_estimated: false,
         discount_amount: 0,
-        taxable_value: 100,
-        gst_rate_percent: 18,
-        cgst_rate: 9,
-        cgst_amount: 9,
-        sgst_rate: 9,
-        sgst_amount: 9,
+        taxable_value: simple ? 0 : 100,
+        gst_rate_percent: gstRate,
+        cgst_rate: gstRate / 2,
+        cgst_amount: simple ? 0 : 9,
+        sgst_rate: gstRate / 2,
+        sgst_amount: simple ? 0 : 9,
         igst_rate: 0,
         igst_amount: 0,
-        line_total: 118,
+        line_total: simple ? 0 : 118,
       },
     ],
     totals: {
-      total_taxable_value: 100,
-      total_cgst: 9,
-      total_sgst: 9,
+      total_taxable_value: simple ? 0 : 100,
+      total_cgst: simple ? 0 : 9,
+      total_sgst: simple ? 0 : 9,
       total_igst: 0,
       round_off: 0,
-      grand_total: 118,
+      grand_total: simple ? 0 : 118,
     },
     tally_prime_mapping: {
       voucher_type: 'Sales',
       party_ledger_name: 'Cash',
-      accounting_ledger: 'GST Sales @ 18%',
+      accounting_ledger: simple ? 'GST Sales @ 0%' : 'GST Sales @ 18%',
       cgst_ledger: 'Output CGST',
       sgst_ledger: 'Output SGST',
       igst_ledger: 'Output IGST',
@@ -299,6 +300,32 @@ export default function App() {
     void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint);
   };
 
+  const scrollToInvoiceOnMobile = () => {
+    if (window.innerWidth < 1280) {
+      window.setTimeout(() => {
+        invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    }
+  };
+
+  const handleStartManualBill = (simple: boolean) => {
+    setAnalyzeError(null);
+    setPrintMode(simple ? 'simple' : 'a4');
+    setActiveDoc(createBlankInvoice(storeProfile, simple));
+    setOutputTab('invoice');
+    scrollToInvoiceOnMobile();
+  };
+
+  const handleCreateFromText = (rawText: string) => {
+    const parsedDoc = parseQuickTextBill(rawText, storeProfile);
+    setAnalyzeError(null);
+    setDetectionResult(null);
+    setPrintMode('simple');
+    setActiveDoc(parsedDoc);
+    setOutputTab('invoice');
+    scrollToInvoiceOnMobile();
+  };
+
   const handleSaveToRegister = () => {
     if (!activeDoc) return;
     const entry: SavedVoucher = {
@@ -388,6 +415,8 @@ export default function App() {
                   }}
                   onHintChange={setDocumentHint}
                   onAnalyze={handleAnalyze}
+                  onCreateFromText={handleCreateFromText}
+                  onCreateBlankManual={() => handleStartManualBill(true)}
                 />
               </div>
 
@@ -530,13 +559,20 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="mt-5">
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                         <button
                           type="button"
-                          onClick={() => setActiveDoc(createBlankInvoice(storeProfile))}
-                          className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+                          onClick={() => handleStartManualBill(true)}
+                          className="px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 transition-colors"
                         >
-                          Create Manual GST Invoice
+                          Create Simple Bill (No GST)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStartManualBill(false)}
+                          className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 transition-colors"
+                        >
+                          Create GST Invoice
                         </button>
                       </div>
                     </div>

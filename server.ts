@@ -15,6 +15,17 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '25mb' }));
 
+app.use('/api', (req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
@@ -301,6 +312,7 @@ app.post('/api/analyze-document', async (req, res) => {
     const {
       imageBase64,
       mimeType,
+      textOrder,
       storeStateName,
       storeStateCode,
       storeName,
@@ -308,22 +320,20 @@ app.post('/api/analyze-document', async (req, res) => {
       documentHint,
     } = req.body ?? {};
 
-    if (!imageBase64 || typeof imageBase64 !== 'string') {
-      res.status(400).json({ error: 'Missing imageBase64 payload.' });
-      return;
-    }
+    const hasImage = typeof imageBase64 === 'string' && imageBase64.trim().length > 0;
+    const hasTextOrder = typeof textOrder === 'string' && textOrder.trim().length > 0;
 
-    const safeMimeType = resolveAllowedMimeType(mimeType, imageBase64) || 'image/jpeg';
-    const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-    if (!cleanBase64 || cleanBase64.length < 32) {
-      res.status(400).json({ error: 'Uploaded file appears empty or corrupted. Please choose another image.' });
+    if (!hasImage && !hasTextOrder) {
+      res.status(400).json({ error: 'Provide either an image/PDF or a text item list to create a bill.' });
       return;
     }
 
     const todayIso = new Date().toISOString().slice(0, 10);
 
     const contextPrompt = [
-      `Analyze this uploaded bill, slip, receipt, or retail photo and ALWAYS produce a usable invoice payload.`,
+      hasImage
+        ? `Analyze this uploaded bill, slip, receipt, or retail photo and ALWAYS produce a usable invoice payload.`
+        : `Convert this typed/pasted order list into a structured invoice payload.`,
       `Important: Simple non-GST bills, cash memos, kachcha slips, and basic receipts without GSTIN/HSN are completely valid — extract their items with 0% GST if no GST is shown on the bill.`,
       `Our Store Context (Seller on Sales Invoices / Buyer on Purchase Bills):`,
       `- Store Business Name: ${storeName || 'Ramesh Retail & Kirana Mart'}`,
@@ -331,6 +341,7 @@ app.post('/api/analyze-document', async (req, res) => {
       `- Store Home State: ${storeStateName || 'Delhi'} (State Code: ${storeStateCode || '07'})`,
       `- Current Date (fallback if no date on document): ${todayIso}`,
       documentHint ? `- User Hint for Document Type: ${documentHint}` : '',
+      hasTextOrder ? `\nOrder / Bill Text:\n${textOrder.trim()}` : '',
       `Important Party Rules:`,
       `- If this is Physical Counter Items, a Simple Cash Memo, or a Handwritten Slip (SALES_INVOICE or COUNTER_ESTIMATE): party_details is the CUSTOMER (use "Cash Customer", gstin: null, and tally_prime_mapping.party_ledger_name: "Cash" unless a customer name is written on the slip — NEVER put our Store Name into party_details).`,
       `- If this is a Supplier / Purchase Bill (PURCHASE_BILL): party_details is the SUPPLIER / VENDOR shown at the top of the bill.`,
@@ -339,18 +350,25 @@ app.post('/api/analyze-document', async (req, res) => {
       .filter(Boolean)
       .join('\n');
 
+    const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [];
+    if (hasImage) {
+      const safeMimeType = resolveAllowedMimeType(mimeType, imageBase64) || 'image/jpeg';
+      const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+      if (!cleanBase64 || cleanBase64.length < 32) {
+        res.status(400).json({ error: 'Uploaded file appears empty or corrupted. Please choose another image.' });
+        return;
+      }
+      parts.push({
+        inlineData: {
+          mimeType: safeMimeType,
+          data: cleanBase64,
+        },
+      });
+    }
+    parts.push({ text: contextPrompt });
+
     const response = await generateWithRetry({
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: safeMimeType,
-              data: cleanBase64,
-            },
-          },
-          { text: contextPrompt },
-        ],
-      },
+      contents: { parts },
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
@@ -365,10 +383,47 @@ app.post('/api/analyze-document', async (req, res) => {
     }
 
     const parsed = JSON.parse(rawText);
-    const { detection, ...invoiceData } = parsed;
+    const { detection, ...rawInvoiceData } = parsed ?? {};
+
+    const defaultState = String(storeStateName || 'Delhi');
+    const defaultStateCode = String(storeStateCode || '07');
+    const invoiceData = {
+      document_type: rawInvoiceData.document_type || 'COUNTER_ESTIMATE',
+      confidence_score: Number.isFinite(rawInvoiceData.confidence_score) ? rawInvoiceData.confidence_score : 0.9,
+      needs_manual_review: Boolean(rawInvoiceData.needs_manual_review),
+      review_notes: typeof rawInvoiceData.review_notes === 'string' ? rawInvoiceData.review_notes : '',
+      party_details: {
+        name: rawInvoiceData.party_details?.name || 'Cash Customer',
+        gstin: rawInvoiceData.party_details?.gstin ?? null,
+        state: rawInvoiceData.party_details?.state || defaultState,
+        state_code: rawInvoiceData.party_details?.state_code || defaultStateCode,
+      },
+      invoice_meta: {
+        invoice_number: rawInvoiceData.invoice_meta?.invoice_number || `INV-${String(Date.now()).slice(-4)}`,
+        invoice_date: rawInvoiceData.invoice_meta?.invoice_date || todayIso,
+        tax_type: rawInvoiceData.invoice_meta?.tax_type || 'INTRA_STATE_CGST_SGST',
+      },
+      line_items: Array.isArray(rawInvoiceData.line_items) ? rawInvoiceData.line_items : [],
+      totals: rawInvoiceData.totals ?? {
+        total_taxable_value: 0,
+        total_cgst: 0,
+        total_sgst: 0,
+        total_igst: 0,
+        round_off: 0,
+        grand_total: 0,
+      },
+      tally_prime_mapping: {
+        voucher_type: rawInvoiceData.tally_prime_mapping?.voucher_type || 'Sales',
+        party_ledger_name: rawInvoiceData.tally_prime_mapping?.party_ledger_name || 'Cash',
+        accounting_ledger: rawInvoiceData.tally_prime_mapping?.accounting_ledger || 'GST Sales @ 0%',
+        cgst_ledger: rawInvoiceData.tally_prime_mapping?.cgst_ledger || 'Output CGST',
+        sgst_ledger: rawInvoiceData.tally_prime_mapping?.sgst_ledger || 'Output SGST',
+        igst_ledger: rawInvoiceData.tally_prime_mapping?.igst_ledger || 'Output IGST',
+      },
+    };
 
     // Ensure the user ALWAYS gets a workable bill/invoice without being blocked
-    if (!Array.isArray(invoiceData.line_items) || invoiceData.line_items.length === 0) {
+    if (invoiceData.line_items.length === 0) {
       invoiceData.needs_manual_review = true;
       invoiceData.review_notes =
         invoiceData.review_notes ||

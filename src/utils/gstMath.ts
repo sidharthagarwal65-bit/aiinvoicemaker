@@ -3,6 +3,7 @@ import {
   HsnTaxSummaryRow,
   INDIAN_STATE_CODES,
   LineItem,
+  RetailUnit,
   StoreProfile,
   TaxType,
 } from '../types/gst';
@@ -105,8 +106,21 @@ export function recalculateLineItem(item: LineItem, taxType: TaxType): LineItem 
 }
 
 export function recalculateInvoice(doc: GstDocument, applyNearestRupeeRoundOff = true): GstDocument {
-  const taxType = doc.invoice_meta.tax_type;
-  const recalculatedItems = doc.line_items.map((item) => recalculateLineItem(item, taxType));
+  const safeMeta = {
+    invoice_number: doc.invoice_meta?.invoice_number || 'INV-001',
+    invoice_date: doc.invoice_meta?.invoice_date || new Date().toISOString().slice(0, 10),
+    tax_type: (doc.invoice_meta?.tax_type || 'INTRA_STATE_CGST_SGST') as TaxType,
+  };
+  const safeParty = {
+    name: doc.party_details?.name || 'Cash Customer',
+    gstin: doc.party_details?.gstin ?? null,
+    state: doc.party_details?.state || 'Delhi',
+    state_code: doc.party_details?.state_code || '07',
+  };
+
+  const taxType = safeMeta.tax_type;
+  const rawItems = Array.isArray(doc.line_items) ? doc.line_items : [];
+  const recalculatedItems = rawItems.map((item) => recalculateLineItem(item, taxType));
 
   const totalTaxable = round2(recalculatedItems.reduce((sum, i) => sum + i.taxable_value, 0));
   const totalCgst = round2(recalculatedItems.reduce((sum, i) => sum + i.cgst_amount, 0));
@@ -133,16 +147,25 @@ export function recalculateInvoice(doc: GstDocument, applyNearestRupeeRoundOff =
           (prev, cur) => (cur.taxable_value > prev.taxable_value ? cur : prev),
           recalculatedItems[0]
         ).gst_rate_percent
-      : 18;
+      : 0;
+
+  const existingTally = doc.tally_prime_mapping ?? {
+    voucher_type: isPurchase ? ('Purchase' as const) : ('Sales' as const),
+    party_ledger_name: 'Cash',
+    accounting_ledger: '',
+    cgst_ledger: '',
+    sgst_ledger: '',
+    igst_ledger: '',
+  };
 
   const updatedTally = {
-    ...doc.tally_prime_mapping,
+    ...existingTally,
     voucher_type: isPurchase ? ('Purchase' as const) : ('Sales' as const),
     party_ledger_name:
-      doc.tally_prime_mapping.party_ledger_name ||
-      (doc.party_details.name && doc.party_details.name !== 'Cash Customer' ? doc.party_details.name : 'Cash'),
+      existingTally.party_ledger_name ||
+      (safeParty.name && safeParty.name !== 'Cash Customer' ? safeParty.name : 'Cash'),
     accounting_ledger:
-      doc.tally_prime_mapping.accounting_ledger ||
+      existingTally.accounting_ledger ||
       `${isPurchase ? 'GST Purchase' : 'GST Sales'} @ ${dominantRate}%`,
     cgst_ledger: isPurchase ? 'Input CGST' : 'Output CGST',
     sgst_ledger: isPurchase ? 'Input SGST' : 'Output SGST',
@@ -151,6 +174,12 @@ export function recalculateInvoice(doc: GstDocument, applyNearestRupeeRoundOff =
 
   return {
     ...doc,
+    document_type: doc.document_type || 'COUNTER_ESTIMATE',
+    confidence_score: Number.isFinite(doc.confidence_score) ? doc.confidence_score : 1,
+    needs_manual_review: Boolean(doc.needs_manual_review),
+    review_notes: doc.review_notes || '',
+    party_details: safeParty,
+    invoice_meta: safeMeta,
     line_items: recalculatedItems,
     totals: {
       total_taxable_value: totalTaxable,
@@ -631,4 +660,131 @@ export function generateGstrCsv(doc: GstDocument, store: StoreProfile): string {
   ]);
 
   return [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+}
+
+function detectUnitToken(token: string): RetailUnit {
+  const lower = token.toLowerCase();
+  if (lower.startsWith('kg')) return 'KG';
+  if (lower.startsWith('pk') || lower.startsWith('pac')) return 'PKT';
+  if (lower.startsWith('box') || lower.startsWith('bx')) return 'BOX';
+  if (lower.startsWith('ltr') || lower.startsWith('lt') || lower === 'l') return 'LTR';
+  return 'PCS';
+}
+
+export function parseQuickTextBill(rawText: string, store: StoreProfile): GstDocument {
+  const today = new Date().toISOString().slice(0, 10);
+  const chunks = rawText
+    .split(/\r?\n|[,;]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const items: LineItem[] = chunks.map((line) => {
+    let working = line;
+    let qty = 1;
+    let unit: RetailUnit = 'PCS';
+    let price = 0;
+
+    // Match quantity + optional unit like "2kg", "3 pkt", "1.5 ltr"
+    const qtyUnitMatch = working.match(
+      /(?:^|\s)(\d+(?:\.\d+)?)\s*(kg|kgs|pkt|pkts|packet|packets|box|boxes|ltr|ltrs|lt|l|pcs|pc|nos)?(?:\s|$)/i
+    );
+    if (qtyUnitMatch && qtyUnitMatch.index !== undefined) {
+      const candidateQty = parseFloat(qtyUnitMatch[1]);
+      if (qtyUnitMatch[2]) {
+        qty = candidateQty > 0 ? candidateQty : 1;
+        unit = detectUnitToken(qtyUnitMatch[2]);
+        working =
+          (working.slice(0, qtyUnitMatch.index) +
+            ' ' +
+            working.slice(qtyUnitMatch.index + qtyUnitMatch[0].length)).trim();
+      } else if (qtyUnitMatch.index === 0) {
+        qty = candidateQty > 0 ? candidateQty : 1;
+        working = working.slice(qtyUnitMatch[0].length).trim();
+      }
+    }
+
+    // Match trailing price like "₹120", "rs 120", "@ 45", or last number on line
+    const priceMatch = working.match(/(?:₹|rs\.?|@|=|-)?\s*(\d+(?:\.\d+)?)\s*$/i);
+    if (priceMatch && priceMatch.index !== undefined) {
+      price = parseFloat(priceMatch[1]) || 0;
+      working = working.slice(0, priceMatch.index).trim();
+    }
+
+    const cleanName = working.replace(/^[-x×*\s]+|[-@₹=\s]+$/g, '').trim() || line;
+
+    return {
+      item_name: cleanName,
+      hsn_code: '0000',
+      quantity: qty,
+      unit,
+      unit_price: price,
+      price_estimated: price === 0,
+      discount_amount: 0,
+      taxable_value: round2(qty * price),
+      gst_rate_percent: 0,
+      cgst_rate: 0,
+      cgst_amount: 0,
+      sgst_rate: 0,
+      sgst_amount: 0,
+      igst_rate: 0,
+      igst_amount: 0,
+      line_total: round2(qty * price),
+    };
+  });
+
+  if (items.length === 0) {
+    items.push({
+      item_name: 'Retail Item',
+      hsn_code: '0000',
+      quantity: 1,
+      unit: 'PCS',
+      unit_price: 0,
+      price_estimated: false,
+      discount_amount: 0,
+      taxable_value: 0,
+      gst_rate_percent: 0,
+      cgst_rate: 0,
+      cgst_amount: 0,
+      sgst_rate: 0,
+      sgst_amount: 0,
+      igst_rate: 0,
+      igst_amount: 0,
+      line_total: 0,
+    });
+  }
+
+  return recalculateInvoice({
+    document_type: 'COUNTER_ESTIMATE',
+    confidence_score: 1,
+    needs_manual_review: false,
+    review_notes: '',
+    party_details: {
+      name: 'Cash Customer',
+      gstin: null,
+      state: store.state,
+      state_code: store.state_code,
+    },
+    invoice_meta: {
+      invoice_number: `${store.default_invoice_prefix}-${String(Date.now()).slice(-4)}`,
+      invoice_date: today,
+      tax_type: 'INTRA_STATE_CGST_SGST',
+    },
+    line_items: items,
+    totals: {
+      total_taxable_value: 0,
+      total_cgst: 0,
+      total_sgst: 0,
+      total_igst: 0,
+      round_off: 0,
+      grand_total: 0,
+    },
+    tally_prime_mapping: {
+      voucher_type: 'Sales',
+      party_ledger_name: 'Cash',
+      accounting_ledger: 'GST Sales @ 0%',
+      cgst_ledger: 'Output CGST',
+      sgst_ledger: 'Output SGST',
+      igst_ledger: 'Output IGST',
+    },
+  });
 }
