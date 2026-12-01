@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Printer, Save, Check, Plus, FileText, Download } from 'lucide-react';
+import { Menu, Printer, Save, Check, Plus, FileText, Download, AlertTriangle } from 'lucide-react';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
 import { ImageCapturePane } from './components/ImageCapturePane';
 import { InvoiceEditor } from './components/InvoiceEditor';
@@ -11,6 +11,7 @@ import { StoreProfileView } from './components/StoreProfileView';
 import { PrintableInvoice, PrintLayoutMode } from './components/PrintableInvoice';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import {
+  BillDetectionResult,
   DEFAULT_STORE_PROFILE,
   GstDocument,
   SavedVoucher,
@@ -119,6 +120,7 @@ export default function App() {
   const [documentHint, setDocumentHint] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const [detectionResult, setDetectionResult] = useState<BillDetectionResult | null>(null);
 
   const [activeDoc, setActiveDoc] = useState<GstDocument | null>(null);
   const [outputTab, setOutputTab] = useState<OutputTab>('invoice');
@@ -146,10 +148,12 @@ export default function App() {
   const analyzeImagePayload = async (
     targetDataUrl: string,
     targetMimeType: string,
-    targetHint?: string
+    targetHint?: string,
+    forceAnalyze = false
   ) => {
     setIsAnalyzing(true);
     setAnalyzeError(null);
+    setDetectionResult(null);
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 60000);
@@ -167,11 +171,17 @@ export default function App() {
           storeStateName: storeProfile.state,
           storeStateCode: storeProfile.state_code,
           documentHint: targetHint || undefined,
+          forceAnalyze,
         }),
       });
 
       const rawText = await response.text();
-      let payload: { data?: GstDocument; error?: string } = {};
+      let payload: {
+        detected?: boolean;
+        detection?: BillDetectionResult;
+        data?: GstDocument;
+        error?: string;
+      } = {};
       try {
         payload = rawText ? JSON.parse(rawText) : {};
       } catch {
@@ -184,6 +194,15 @@ export default function App() {
 
       if (!response.ok) {
         throw new Error(payload?.error || `Request failed with status ${response.status}`);
+      }
+
+      if (payload.detection) {
+        setDetectionResult(payload.detection);
+      }
+
+      if (payload.detected === false) {
+        setActiveDoc(null);
+        return;
       }
 
       if (!payload?.data) {
@@ -200,7 +219,7 @@ export default function App() {
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Extraction.');
+        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Detection & Extraction.');
       } else {
         const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
         setAnalyzeError(msg);
@@ -224,12 +243,19 @@ export default function App() {
           const reader = new FileReader();
           reader.onload = async () => {
             if (typeof reader.result === 'string') {
-              const { dataUrl, mimeType } = await compressImageDataUrl(reader.result);
-              setImageDataUrl(dataUrl);
-              setImageMimeType(mimeType);
-              setImageLabel('Pasted Clipboard Image');
-              setAnalyzeError(null);
-              void analyzeImagePayload(dataUrl, mimeType, documentHint);
+              try {
+                const { dataUrl, mimeType } = await compressImageDataUrl(reader.result);
+                setImageDataUrl(dataUrl);
+                setImageMimeType(mimeType);
+                setImageLabel('Pasted Clipboard Image');
+                setAnalyzeError(null);
+                setDetectionResult(null);
+                void analyzeImagePayload(dataUrl, mimeType, documentHint);
+              } catch (err: unknown) {
+                setAnalyzeError(
+                  err instanceof Error ? err.message : 'Could not read pasted image.'
+                );
+              }
             }
           };
           reader.readAsDataURL(blob);
@@ -255,22 +281,25 @@ export default function App() {
       setDocumentHint(hint);
     }
     setAnalyzeError(null);
+    setDetectionResult(null);
     void analyzeImagePayload(dataUrl, mimeType, effectiveHint);
   };
 
   const handleResetWorkspace = () => {
     setActiveTab('scanner');
     setImageDataUrl(null);
+    setImageMimeType('image/jpeg');
     setImageLabel('');
     setDocumentHint('');
     setAnalyzeError(null);
+    setDetectionResult(null);
     setActiveDoc(null);
     setOutputTab('invoice');
   };
 
-  const handleAnalyze = () => {
+  const handleAnalyze = (forceAnalyze = false) => {
     if (!imageDataUrl) return;
-    void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint);
+    void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint, forceAnalyze);
   };
 
   const handleSaveToRegister = () => {
@@ -345,15 +374,19 @@ export default function App() {
               <div className="xl:col-span-5">
                 <ImageCapturePane
                   imageDataUrl={imageDataUrl}
+                  imageMimeType={imageMimeType}
                   imageLabel={imageLabel}
                   documentHint={documentHint}
                   isAnalyzing={isAnalyzing}
                   error={analyzeError}
+                  detectionResult={detectionResult}
                   onImageSelected={handleImageSelected}
                   onClearImage={() => {
                     setImageDataUrl(null);
+                    setImageMimeType('image/jpeg');
                     setImageLabel('');
                     setAnalyzeError(null);
+                    setDetectionResult(null);
                   }}
                   onHintChange={setDocumentHint}
                   onAnalyze={handleAnalyze}
@@ -456,16 +489,49 @@ export default function App() {
                         ))}
                       </div>
                     </div>
+                  ) : !activeDoc && detectionResult && !detectionResult.is_bill_or_retail_image ? (
+                    <div className="py-14 px-4 text-center">
+                      <div className="mx-auto w-11 h-11 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 mb-3">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <h3 className="font-display text-sm font-semibold text-slate-900">
+                        Invoice Detector: Wrong or Non-Bill Image
+                      </h3>
+                      <p className="text-xs text-slate-700 mt-1.5 max-w-md mx-auto leading-relaxed">
+                        {detectionResult.detected_summary}
+                      </p>
+                      {detectionResult.rejection_reason && (
+                        <p className="text-xs text-amber-800 mt-1.5 max-w-md mx-auto leading-relaxed">
+                          {detectionResult.rejection_reason}
+                        </p>
+                      )}
+                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => handleAnalyze(true)}
+                          className="px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800"
+                        >
+                          Process Anyway (Force Extract)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveDoc(createBlankInvoice(storeProfile))}
+                          className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+                        >
+                          Create Manual GST Invoice
+                        </button>
+                      </div>
+                    </div>
                   ) : !activeDoc ? (
                     <div className="py-16 px-4 text-center">
                       <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mb-3">
                         <FileText className="w-5 h-5" />
                       </div>
                       <h3 className="font-display text-sm font-semibold text-slate-900">
-                        Ready to generate GST invoice &amp; TallyPrime voucher
+                        Ready to detect &amp; generate GST invoice &amp; TallyPrime voucher
                       </h3>
                       <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                        Upload a photo or select one of the three sample retail documents on the left to count counter items, transcribe handwritten kirana slips, or extract supplier GST tax bills.
+                        Upload a bill photo, PDF invoice, or select one of the three sample retail documents on the left. The built-in detector identifies counter items, handwritten kirana slips, or supplier GST tax bills automatically.
                       </p>
 
                       <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-xl mx-auto">

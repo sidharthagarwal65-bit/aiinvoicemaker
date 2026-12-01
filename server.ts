@@ -27,6 +27,26 @@ const ai = new GoogleGenAI({
 const GST_DOCUMENT_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
+    detection: {
+      type: Type.OBJECT,
+      properties: {
+        is_bill_or_retail_image: { type: Type.BOOLEAN },
+        detected_category: {
+          type: Type.STRING,
+          enum: ['SUPPLIER_BILL', 'HANDWRITTEN_SLIP', 'PHYSICAL_ITEMS', 'NOT_A_BILL'],
+        },
+        confidence: { type: Type.NUMBER },
+        detected_summary: { type: Type.STRING },
+        rejection_reason: { type: Type.STRING },
+      },
+      required: [
+        'is_bill_or_retail_image',
+        'detected_category',
+        'confidence',
+        'detected_summary',
+        'rejection_reason',
+      ],
+    },
     document_type: {
       type: Type.STRING,
       enum: ['SALES_INVOICE', 'PURCHASE_BILL', 'COUNTER_ESTIMATE'],
@@ -141,6 +161,7 @@ const GST_DOCUMENT_RESPONSE_SCHEMA = {
     },
   },
   required: [
+    'detection',
     'document_type',
     'confidence_score',
     'needs_manual_review',
@@ -153,9 +174,19 @@ const GST_DOCUMENT_RESPONSE_SCHEMA = {
   ],
 };
 
-const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, GST Billing, and TallyPrime Accounting AI assistant. Your job is to analyze an uploaded image—which may be a photo of physical retail items on a counter, a handwritten order slip, or a printed/handwritten supplier bill—and convert it into a structured, GST-compliant invoice and TallyPrime-ready data payload.
+const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, GST Billing, and TallyPrime Accounting AI assistant with a built-in Invoice & Bill Image Detector. Your job is to first detect whether the uploaded image or PDF is a valid bill, receipt, handwritten order slip, or retail product counter photo—and if valid, convert it into a structured, GST-compliant invoice and TallyPrime-ready data payload.
 
-### CORE RULES
+### STEP 1: BILL & RETAIL IMAGE DETECTOR
+1. Inspect the uploaded file carefully and populate "detection":
+   - Set "is_bill_or_retail_image": true and "detected_category" to:
+     * "SUPPLIER_BILL": Any printed/digital/handwritten GST tax invoice, retail receipt, thermal POS bill, cash memo, or purchase invoice (including PDFs).
+     * "HANDWRITTEN_SLIP": Any handwritten shopping list, kirana order slip, counter estimate note, or notebook order page with items/quantities/rates.
+     * "PHYSICAL_ITEMS": Any photo of physical retail products, groceries, FMCG packs, electronics, or items on a counter/table/basket/shelf.
+   - Set "is_bill_or_retail_image": false and "detected_category": "NOT_A_BILL" ONLY IF the image is clearly NOT a bill, receipt, order slip, or retail items (for example: a portrait/selfie, scenery/vehicle/pet, meme, blank/completely black photo, unrelated software screen with no line items, or completely unreadable blur where zero items/text can be identified).
+   - Provide a crisp 1-sentence "detected_summary" describing what is actually visible in the image.
+   - If "NOT_A_BILL", set "rejection_reason" to a clear, polite explanation telling the user why this wrong image cannot be turned into an invoice and what kind of bill/slip/counter photo to upload, and return "line_items": [] with zeroed totals. Otherwise set "rejection_reason": "".
+
+### STEP 2: EXTRACTION & IDENTIFICATION RULES (When valid)
 1. Identify Image Type:
    - Physical Items Photo: Count the exact visible quantity of each distinct item, identify the brand/product name, unit size/weight (if visible), and assign standard Indian HSN codes and GST slabs (0%, 5%, 12%, 18%, 28%). If prices are not visible on packaging, estimate realistic Indian MRP and mark "price_estimated": true (and set "needs_manual_review": true with details in "review_notes"). Set document_type to "SALES_INVOICE" or "COUNTER_ESTIMATE".
    - Handwritten Slip / Counter Note: Transcribe all item names, quantities, and rates accurately, resolving common Indian retail shorthand (e.g., "pkt" -> PKT, "kg" -> KG, "ltr" -> LTR, "pcs" -> PCS, "dz" -> convert to 12 PCS). Assign accurate Indian HSN codes and GST slabs. If any item rate is missing or ambiguous, estimate realistic Indian MRP and mark "price_estimated": true. Set document_type to "COUNTER_ESTIMATE" or "SALES_INVOICE".
@@ -200,14 +231,16 @@ async function generateWithRetry(
     } catch (err: unknown) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isTransient =
+      const isRecoverable =
         msg.includes('503') ||
         msg.includes('UNAVAILABLE') ||
         msg.includes('429') ||
         msg.includes('RESOURCE_EXHAUSTED') ||
         msg.includes('high demand') ||
+        msg.includes('404') ||
+        msg.includes('NOT_FOUND') ||
         msg.includes('ECONNRESET');
-      if (!isTransient || i === Math.min(maxAttempts, attempts.length) - 1) {
+      if (!isRecoverable || i === Math.min(maxAttempts, attempts.length) - 1) {
         throw err;
       }
       const delayMs = 400 * (i + 1);
@@ -236,10 +269,22 @@ function extractReadableError(err: unknown): { status: number; message: string }
 
   if (message.includes('API_KEY_INVALID') || status === 400) status = 400;
   else if (message.includes('PERMISSION_DENIED') || status === 403) status = 403;
+  else if (message.includes('NOT_FOUND') || status === 404) status = 404;
   else if (message.includes('RESOURCE_EXHAUSTED') || status === 429) status = 429;
   else if (message.includes('UNAVAILABLE') || status === 503) status = 503;
 
   return { status, message };
+}
+
+function resolveAllowedMimeType(rawMime: unknown, rawDataUrl?: string): string | null {
+  let candidate = typeof rawMime === 'string' ? rawMime.toLowerCase().trim() : '';
+  if (!candidate && typeof rawDataUrl === 'string') {
+    const match = /^data:([^;,]+)[;,]/i.exec(rawDataUrl);
+    if (match) candidate = match[1].toLowerCase().trim();
+  }
+  if (candidate === 'application/pdf') return 'application/pdf';
+  if (candidate.startsWith('image/')) return candidate;
+  return null;
 }
 
 app.get('/api/health', (_req, res) => {
@@ -255,20 +300,43 @@ app.post('/api/analyze-document', async (req, res) => {
       return;
     }
 
-    const { imageBase64, mimeType, storeStateName, storeStateCode, storeName, storeGstin, documentHint } =
-      req.body ?? {};
+    const {
+      imageBase64,
+      mimeType,
+      storeStateName,
+      storeStateCode,
+      storeName,
+      storeGstin,
+      documentHint,
+      forceAnalyze,
+    } = req.body ?? {};
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       res.status(400).json({ error: 'Missing imageBase64 payload.' });
       return;
     }
 
+    const safeMimeType = resolveAllowedMimeType(mimeType, imageBase64);
+    if (!safeMimeType) {
+      res.status(400).json({
+        error: 'Unsupported file format. Please upload a JPG, PNG, WebP image or a PDF GST bill.',
+      });
+      return;
+    }
+
     const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-    const safeMimeType = typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+    if (!cleanBase64 || cleanBase64.length < 32) {
+      res.status(400).json({ error: 'Uploaded file appears empty or corrupted. Please choose another image.' });
+      return;
+    }
+
     const todayIso = new Date().toISOString().slice(0, 10);
 
     const contextPrompt = [
-      `Analyze this image and return the GST-compliant invoice & TallyPrime payload.`,
+      `First run the Bill & Retail Image Detector on this uploaded file, then extract the GST-compliant invoice & TallyPrime payload if valid.`,
+      forceAnalyze
+        ? `OVERRIDE ACTIVE (forceAnalyze=true): The user confirmed they want to force extraction from this image. Set detection.is_bill_or_retail_image=true and extract any visible retail items, prices, or text (marking needs_manual_review=true if blurry).`
+        : '',
       `Our Store Context (Seller on Sales Invoices / Buyer on Purchase Bills):`,
       `- Store Business Name: ${storeName || 'Ramesh Retail & Kirana Mart'}`,
       `- Store GSTIN: ${storeGstin || '07ABCDE1234K1Z2'}`,
@@ -309,12 +377,49 @@ app.post('/api/analyze-document', async (req, res) => {
     }
 
     const parsed = JSON.parse(rawText);
-    res.json({ data: parsed });
+    const { detection, ...invoiceData } = parsed;
+
+    const isDetectedValid = Boolean(detection?.is_bill_or_retail_image) || Boolean(forceAnalyze);
+    if (!isDetectedValid) {
+      res.json({
+        detected: false,
+        detection: detection ?? {
+          is_bill_or_retail_image: false,
+          detected_category: 'NOT_A_BILL',
+          confidence: 0,
+          detected_summary: 'The uploaded image does not appear to be a retail bill, handwritten slip, or product photo.',
+          rejection_reason: 'Please upload a clear photo of a GST bill, handwritten kirana order slip, or items on a counter.',
+        },
+      });
+      return;
+    }
+
+    res.json({
+      detected: true,
+      detection,
+      data: invoiceData,
+    });
   } catch (err: unknown) {
     console.error('Error analyzing retail document:', err);
     const { status, message } = extractReadableError(err);
     res.status(status).json({ error: message });
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Requested API endpoint was not found.' });
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+    res.status(413).json({ error: 'Uploaded image is too large. Please use a photo under 20 MB.' });
+    return;
+  }
+  if (err instanceof SyntaxError) {
+    res.status(400).json({ error: 'Invalid JSON request payload.' });
+    return;
+  }
+  next(err);
 });
 
 async function startServer() {
