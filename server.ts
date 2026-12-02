@@ -216,43 +216,58 @@ const SYSTEM_INSTRUCTION = `You are an expert Indian Retail POS, Billing, and Ta
 6. Return ONLY valid JSON matching the exact schema.`;
 
 async function generateWithRetry(
-  params: Omit<Parameters<typeof ai.models.generateContent>[0], 'model'>,
-  maxAttempts = 3
+  params: Omit<Parameters<typeof ai.models.generateContent>[0], 'model'>
 ) {
-  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; useSchema: boolean }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, useSchema: true },
+    { model: 'gemini-3.1-flash-lite', useSchema: true },
+    { model: 'gemini-4-hydrogen', useSchema: false },
+    { model: 'gemini-3.1-flash-lite', useSchema: false },
   ];
 
   let lastError: unknown;
-  for (let i = 0; i < Math.min(maxAttempts, attempts.length); i++) {
-    const { model, thinkingLevel } = attempts[i];
+  const trace: string[] = [];
+  for (let i = 0; i < attempts.length; i++) {
+    const { model, thinkingLevel, useSchema } = attempts[i];
+    const nextConfig: Record<string, unknown> = { ...(params.config ?? {}) };
+    if (thinkingLevel) {
+      nextConfig.thinkingConfig = { thinkingLevel };
+    }
+    if (!useSchema) {
+      delete nextConfig.responseSchema;
+    }
     try {
       return await ai.models.generateContent({
         ...params,
         model,
-        config: {
-          ...params.config,
-          thinkingConfig: { thinkingLevel },
-        },
+        config: nextConfig,
       });
     } catch (err: unknown) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
+      trace.push(`${model}(schema=${useSchema}): ${msg.slice(0, 140)}`);
+      console.warn(`Gemini attempt ${i + 1}/${attempts.length} (${model}, schema=${useSchema}) failed: ${msg}`);
       const isRecoverable =
         msg.includes('503') ||
+        msg.includes('500') ||
+        msg.includes('INTERNAL') ||
         msg.includes('UNAVAILABLE') ||
         msg.includes('429') ||
         msg.includes('RESOURCE_EXHAUSTED') ||
         msg.includes('high demand') ||
         msg.includes('404') ||
         msg.includes('NOT_FOUND') ||
-        msg.includes('ECONNRESET');
-      if (!isRecoverable || i === Math.min(maxAttempts, attempts.length) - 1) {
+        msg.includes('400') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('ETIMEDOUT') ||
+        msg.includes('fetch failed');
+      if (!isRecoverable || i === attempts.length - 1) {
+        if (err && typeof err === 'object') {
+          (err as { attemptTrace?: string[] }).attemptTrace = trace;
+        }
         throw err;
       }
-      const delayMs = 400 * (i + 1);
+      const delayMs = Math.min(2500, 600 * Math.pow(1.6, i));
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -382,11 +397,46 @@ app.post('/api/analyze-document', async (req, res) => {
       return;
     }
 
-    const parsed = JSON.parse(rawText);
+    const cleanedJsonText = rawText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(cleanedJsonText);
     const { detection, ...rawInvoiceData } = parsed ?? {};
 
     const defaultState = String(storeStateName || 'Delhi');
     const defaultStateCode = String(storeStateCode || '07');
+    const allowedUnits = new Set(['PCS', 'KG', 'PKT', 'BOX', 'LTR']);
+    const normalizedItems = Array.isArray(rawInvoiceData.line_items)
+      ? rawInvoiceData.line_items.map((item: Record<string, unknown>) => {
+          const rawUnit = String(item?.unit || 'PCS').toUpperCase();
+          return {
+            item_name: String(item?.item_name || 'Retail Item').trim() || 'Retail Item',
+            hsn_code: String(item?.hsn_code || '0000').trim() || '0000',
+            quantity: Number(item?.quantity) > 0 ? Number(item.quantity) : 1,
+            unit: allowedUnits.has(rawUnit) ? rawUnit : 'PCS',
+            unit_price: Number.isFinite(Number(item?.unit_price)) ? Math.max(0, Number(item.unit_price)) : 0,
+            price_estimated: Boolean(item?.price_estimated),
+            discount_amount: Number.isFinite(Number(item?.discount_amount))
+              ? Math.max(0, Number(item.discount_amount))
+              : 0,
+            taxable_value: Number.isFinite(Number(item?.taxable_value)) ? Number(item.taxable_value) : 0,
+            gst_rate_percent: Number.isFinite(Number(item?.gst_rate_percent))
+              ? Math.max(0, Number(item.gst_rate_percent))
+              : 0,
+            cgst_rate: Number.isFinite(Number(item?.cgst_rate)) ? Number(item.cgst_rate) : 0,
+            cgst_amount: Number.isFinite(Number(item?.cgst_amount)) ? Number(item.cgst_amount) : 0,
+            sgst_rate: Number.isFinite(Number(item?.sgst_rate)) ? Number(item.sgst_rate) : 0,
+            sgst_amount: Number.isFinite(Number(item?.sgst_amount)) ? Number(item.sgst_amount) : 0,
+            igst_rate: Number.isFinite(Number(item?.igst_rate)) ? Number(item.igst_rate) : 0,
+            igst_amount: Number.isFinite(Number(item?.igst_amount)) ? Number(item.igst_amount) : 0,
+            line_total: Number.isFinite(Number(item?.line_total)) ? Number(item.line_total) : 0,
+          };
+        })
+      : [];
+
     const invoiceData = {
       document_type: rawInvoiceData.document_type || 'COUNTER_ESTIMATE',
       confidence_score: Number.isFinite(rawInvoiceData.confidence_score) ? rawInvoiceData.confidence_score : 0.9,
@@ -403,7 +453,7 @@ app.post('/api/analyze-document', async (req, res) => {
         invoice_date: rawInvoiceData.invoice_meta?.invoice_date || todayIso,
         tax_type: rawInvoiceData.invoice_meta?.tax_type || 'INTRA_STATE_CGST_SGST',
       },
-      line_items: Array.isArray(rawInvoiceData.line_items) ? rawInvoiceData.line_items : [],
+      line_items: normalizedItems,
       totals: rawInvoiceData.totals ?? {
         total_taxable_value: 0,
         total_cgst: 0,

@@ -39,23 +39,31 @@ export async function compressImageDataUrl(rawDataUrl: string): Promise<Prepared
       const targetW = Math.round(w * scale);
       const targetH = Math.round(h * scale);
 
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({
+            dataUrl: rawDataUrl,
+            mimeType: detectedMime.startsWith('image/') ? detectedMime : 'image/jpeg',
+            isPdf: false,
+          });
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+        resolve({ dataUrl: compressed, mimeType: 'image/jpeg', isPdf: false });
+      } catch {
         resolve({
           dataUrl: rawDataUrl,
           mimeType: detectedMime.startsWith('image/') ? detectedMime : 'image/jpeg',
           isPdf: false,
         });
-        return;
       }
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      const compressed = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-      resolve({ dataUrl: compressed, mimeType: 'image/jpeg', isPdf: false });
     };
     img.onerror = () => {
       resolve({

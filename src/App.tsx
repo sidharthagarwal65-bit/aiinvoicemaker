@@ -157,7 +157,7 @@ export default function App() {
     setDetectionResult(null);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 60000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 90000);
 
     try {
       const response = await fetch('/api/analyze-document', {
@@ -217,10 +217,15 @@ export default function App() {
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalyzeError('Request timed out after 60 seconds. Please click Retry Extraction.');
+        setAnalyzeError('Request timed out after 90 seconds. Please click Retry Extraction or enter items manually.');
       } else {
         const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
         setAnalyzeError(msg);
+      }
+      if (window.innerWidth < 1280) {
+        window.setTimeout(() => {
+          invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -339,7 +344,11 @@ export default function App() {
   };
 
   const handleOpenVoucher = (voucher: SavedVoucher) => {
-    setActiveDoc(voucher.document);
+    const normalized = recalculateInvoice(voucher.document);
+    const totalTax =
+      normalized.totals.total_cgst + normalized.totals.total_sgst + normalized.totals.total_igst;
+    setPrintMode(totalTax === 0 ? 'simple' : 'a4');
+    setActiveDoc(normalized);
     setActiveTab('scanner');
     setOutputTab('invoice');
   };
@@ -527,18 +536,59 @@ export default function App() {
                       </div>
                     </div>
                   ) : !activeDoc ? (
-                    <div className="py-16 px-4 text-center">
-                      <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mb-3">
-                        <FileText className="w-5 h-5" />
-                      </div>
-                      <h3 className="font-display text-sm font-semibold text-slate-900">
-                        Ready to detect &amp; generate GST invoice &amp; TallyPrime voucher
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                        Upload a bill photo, PDF invoice, or select one of the three sample retail documents on the left. The built-in detector identifies counter items, handwritten kirana slips, or supplier GST tax bills automatically.
-                      </p>
+                    <div className="py-10 sm:py-14 px-4 text-center space-y-6">
+                      {analyzeError && (
+                        <div
+                          role="alert"
+                          className="max-w-xl mx-auto text-left p-4 rounded-md bg-red-50 border border-red-200 text-xs text-red-900 space-y-3"
+                        >
+                          <div>
+                            <div className="font-semibold text-red-950">
+                              AI Bill Extraction Could Not Complete
+                            </div>
+                            <p className="mt-1 text-red-800">{analyzeError}</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {imageDataUrl && (
+                              <button
+                                type="button"
+                                onClick={handleAnalyze}
+                                className="px-3.5 py-1.5 text-xs font-medium bg-red-700 text-white rounded-md hover:bg-red-800 transition-colors"
+                              >
+                                Retry AI Extraction
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleStartManualBill(true)}
+                              className="px-3.5 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 transition-colors"
+                            >
+                              Create Simple Bill Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartManualBill(false)}
+                              className="px-3.5 py-1.5 text-xs font-medium bg-white border border-red-300 text-red-900 rounded-md hover:bg-red-100 transition-colors"
+                            >
+                              Create GST Invoice Now
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
-                      <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-xl mx-auto">
+                      <div>
+                        <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mb-3">
+                          <FileText className="w-5 h-5" />
+                        </div>
+                        <h3 className="font-display text-sm font-semibold text-slate-900">
+                          Ready to detect &amp; generate Simple Bills, GST Invoices &amp; TallyPrime vouchers
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
+                          Upload a bill photo, PDF, or type an item list on the left — or start a Simple Bill or GST Invoice manually below.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-xl mx-auto">
                         <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
                           <div className="text-xs font-semibold text-slate-900">Physical Items</div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
@@ -548,7 +598,7 @@ export default function App() {
                         <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
                           <div className="text-xs font-semibold text-slate-900">Handwritten Slips</div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            Resolves pkt, kg, ltr, pcs, dz shorthand into structured taxable lines.
+                            Resolves pkt, kg, ltr, pcs, dz shorthand into structured line items.
                           </div>
                         </div>
                         <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
@@ -559,7 +609,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
                         <button
                           type="button"
                           onClick={() => handleStartManualBill(true)}

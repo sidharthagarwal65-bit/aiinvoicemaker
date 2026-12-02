@@ -1,3 +1,7 @@
+import sampleCounterItemsImg from '../assets/images/sample_counter_items_1796106448346.jpg';
+import sampleHandwrittenSlipImg from '../assets/images/sample_handwritten_slip_1796106448816.jpg';
+import sampleSupplierBillImg from '../assets/images/sample_supplier_bill_1796106449077.jpg';
+
 export type DocumentType = 'SALES_INVOICE' | 'PURCHASE_BILL' | 'COUNTER_ESTIMATE';
 
 export type TaxType = 'INTRA_STATE_CGST_SGST' | 'INTER_STATE_IGST';
@@ -203,21 +207,21 @@ export const SAMPLE_PRESETS: SampleDocumentPreset[] = [
     id: 'counter-items',
     label: 'Physical Counter Items',
     subtitle: 'Groceries & FMCG packs on counter',
-    imageUrl: '/src/assets/images/sample_counter_items_1796106448346.jpg',
+    imageUrl: sampleCounterItemsImg,
     hint: 'PHYSICAL_ITEMS',
   },
   {
     id: 'handwritten-slip',
     label: 'Handwritten Order Slip',
     subtitle: 'Kirana counter note with shorthand',
-    imageUrl: '/src/assets/images/sample_handwritten_slip_1796106448816.jpg',
+    imageUrl: sampleHandwrittenSlipImg,
     hint: 'HANDWRITTEN_SLIP',
   },
   {
     id: 'supplier-bill',
     label: 'Supplier Tax Invoice',
     subtitle: 'Printed B2B GST purchase bill',
-    imageUrl: '/src/assets/images/sample_supplier_bill_1796106449077.jpg',
+    imageUrl: sampleSupplierBillImg,
     hint: 'SUPPLIER_BILL',
   },
 ];

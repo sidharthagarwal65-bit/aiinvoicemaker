@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vyaparledger-shell-v1';
+const CACHE_NAME = 'vyaparledger-shell-v2';
 const APP_SHELL_ASSETS = [
   '/',
   '/manifest.json',
@@ -31,46 +31,35 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never intercept non-GET or backend API calls
-  if (request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  // Never intercept non-GET, API calls, or Vite dev module URLs
+  if (
+    request.method !== 'GET' ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
     return;
   }
 
-  // Only handle same-origin HTTP(S) requests
-  if (url.origin !== self.location.origin) {
-    return;
-  }
-
-  // Network-first for HTML navigations so users always get the latest shell when online
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match('/')))
-    );
-    return;
-  }
-
-  // Stale-while-revalidate for static assets (JS, CSS, icons, sample images)
+  // Network-first for all same-origin pages and assets so code updates apply immediately
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.ok && response.type === 'basic') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        if (request.mode === 'navigate') {
+          return caches.match('/');
+        }
+        return Response.error();
+      })
   );
 });
