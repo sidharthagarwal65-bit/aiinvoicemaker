@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, Printer, Save, Check, Plus, FileText, Download } from 'lucide-react';
+import { Menu, Printer, Save, Check, Plus, Download, X } from 'lucide-react';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
-import { ImageCapturePane } from './components/ImageCapturePane';
+import { BillMakerPane } from './components/BillMakerPane';
 import { InvoiceEditor } from './components/InvoiceEditor';
 import { TallyPrimeView } from './components/TallyPrimeView';
 import { JsonPayloadView } from './components/JsonPayloadView';
@@ -12,13 +12,13 @@ import { PrintableInvoice, PrintLayoutMode } from './components/PrintableInvoice
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
-  BillDetectionResult,
   DEFAULT_STORE_PROFILE,
   GstDocument,
+  LineItem,
   SavedVoucher,
   StoreProfile,
 } from './types/gst';
-import { parseQuickTextBill, recalculateInvoice } from './utils/gstMath';
+import { parseQuickTextBill, recalculateInvoice, validateGSTIN } from './utils/gstMath';
 import { compressImageDataUrl } from './utils/imageCompress';
 import { downloadA4TaxInvoicePdf, downloadSimpleBillPdf } from './utils/invoicePdf';
 
@@ -27,7 +27,17 @@ type OutputTab = 'invoice' | 'tally' | 'json';
 const STORAGE_PROFILE_KEY = 'vyaparledger_store_profile_v1';
 const STORAGE_VOUCHERS_KEY = 'vyaparledger_saved_vouchers_v1';
 
-function createBlankInvoice(store: StoreProfile, simple = false): GstDocument {
+function loadInitialStoreProfile(): StoreProfile {
+  try {
+    const saved = localStorage.getItem(STORAGE_PROFILE_KEY);
+    if (saved) return JSON.parse(saved);
+  } catch {
+    // Fallback to default
+  }
+  return DEFAULT_STORE_PROFILE;
+}
+
+function createBlankInvoice(store: StoreProfile, simple = true): GstDocument {
   const today = new Date().toISOString().slice(0, 10);
   const gstRate = simple ? 0 : 18;
   return recalculateInvoice({
@@ -52,27 +62,27 @@ function createBlankInvoice(store: StoreProfile, simple = false): GstDocument {
         hsn_code: simple ? '0000' : '21069099',
         quantity: 1,
         unit: 'PCS',
-        unit_price: simple ? 0 : 100,
+        unit_price: 0,
         price_estimated: false,
         discount_amount: 0,
-        taxable_value: simple ? 0 : 100,
+        taxable_value: 0,
         gst_rate_percent: gstRate,
         cgst_rate: gstRate / 2,
-        cgst_amount: simple ? 0 : 9,
+        cgst_amount: 0,
         sgst_rate: gstRate / 2,
-        sgst_amount: simple ? 0 : 9,
+        sgst_amount: 0,
         igst_rate: 0,
         igst_amount: 0,
-        line_total: simple ? 0 : 118,
+        line_total: 0,
       },
     ],
     totals: {
-      total_taxable_value: simple ? 0 : 100,
-      total_cgst: simple ? 0 : 9,
-      total_sgst: simple ? 0 : 9,
+      total_taxable_value: 0,
+      total_cgst: 0,
+      total_sgst: 0,
       total_igst: 0,
       round_off: 0,
-      grand_total: simple ? 0 : 118,
+      grand_total: 0,
     },
     tally_prime_mapping: {
       voucher_type: 'Sales',
@@ -85,8 +95,19 @@ function createBlankInvoice(store: StoreProfile, simple = false): GstDocument {
   });
 }
 
+function isPlaceholderOnly(items: LineItem[]): boolean {
+  if (items.length !== 1) return false;
+  const item = items[0];
+  return (
+    item.unit_price === 0 &&
+    (item.item_name === 'Retail Item' ||
+      item.item_name === 'Sample Retail Item' ||
+      item.item_name === 'Retail Item (Edit Name)')
+  );
+}
+
 const BREADCRUMB_TITLES: Record<WorkspaceTab, string> = {
-  scanner: 'Scanner & Billing',
+  scanner: 'Bill Maker & POS',
   register: 'Voucher Register',
   hsn: 'HSN & GST Slabs',
   profile: 'Store Profile',
@@ -96,15 +117,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('scanner');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [storeProfile, setStoreProfile] = useState<StoreProfile>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_PROFILE_KEY);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // Fallback to default
-    }
-    return DEFAULT_STORE_PROFILE;
-  });
+  const [storeProfile, setStoreProfile] = useState<StoreProfile>(loadInitialStoreProfile);
 
   const [savedVouchers, setSavedVouchers] = useState<SavedVoucher[]>(() => {
     try {
@@ -122,13 +135,14 @@ export default function App() {
   const [documentHint, setDocumentHint] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
-  const [detectionResult, setDetectionResult] = useState<BillDetectionResult | null>(null);
 
-  const [activeDoc, setActiveDoc] = useState<GstDocument | null>(null);
+  const [activeDoc, setActiveDoc] = useState<GstDocument>(() =>
+    createBlankInvoice(loadInitialStoreProfile(), true)
+  );
   const [outputTab, setOutputTab] = useState<OutputTab>('invoice');
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
-  const [printMode, setPrintMode] = useState<PrintLayoutMode>('a4');
+  const [printMode, setPrintMode] = useState<PrintLayoutMode>('simple');
   const invoicePanelRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -147,6 +161,14 @@ export default function App() {
     }
   }, [savedVouchers]);
 
+  const scrollToInvoiceOnMobile = () => {
+    if (window.innerWidth < 1280) {
+      window.setTimeout(() => {
+        invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    }
+  };
+
   const analyzeImagePayload = async (
     targetDataUrl: string,
     targetMimeType: string,
@@ -154,7 +176,6 @@ export default function App() {
   ) => {
     setIsAnalyzing(true);
     setAnalyzeError(null);
-    setDetectionResult(null);
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 90000);
@@ -177,8 +198,6 @@ export default function App() {
 
       const rawText = await response.text();
       let payload: {
-        detected?: boolean;
-        detection?: BillDetectionResult;
         data?: GstDocument;
         error?: string;
       } = {};
@@ -187,8 +206,8 @@ export default function App() {
       } catch {
         throw new Error(
           response.ok
-            ? 'Server returned an unexpected non-JSON response.'
-            : `Server error (${response.status}): ${rawText.slice(0, 180)}`
+            ? 'Server returned an unexpected response.'
+            : `Server error (${response.status}): Could not reach bill extraction API.`
         );
       }
 
@@ -196,12 +215,8 @@ export default function App() {
         throw new Error(payload?.error || `Request failed with status ${response.status}`);
       }
 
-      if (payload.detection) {
-        setDetectionResult(payload.detection);
-      }
-
       if (!payload?.data) {
-        throw new Error('Server returned an invalid invoice payload.');
+        throw new Error('Server returned an empty bill payload.');
       }
 
       const normalized = recalculateInvoice(payload.data);
@@ -210,22 +225,15 @@ export default function App() {
       setPrintMode(totalTax === 0 ? 'simple' : 'a4');
       setActiveDoc(normalized);
       setOutputTab('invoice');
-      if (window.innerWidth < 1280) {
-        window.setTimeout(() => {
-          invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 80);
-      }
+      scrollToInvoiceOnMobile();
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalyzeError('Request timed out after 90 seconds. Please click Retry Extraction or enter items manually.');
+        setAnalyzeError(
+          'Photo upload timed out after 90 seconds. You can retry or enter items directly in Quick Bill Maker.'
+        );
       } else {
-        const msg = err instanceof Error ? err.message : 'Unable to analyze document.';
+        const msg = err instanceof Error ? err.message : 'Unable to read bill photo.';
         setAnalyzeError(msg);
-      }
-      if (window.innerWidth < 1280) {
-        window.setTimeout(() => {
-          invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 80);
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -233,7 +241,7 @@ export default function App() {
     }
   };
 
-  // Clipboard paste support on Scanner tab
+  // Clipboard paste support on Bill Maker tab
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
       if (activeTab !== 'scanner') return;
@@ -252,7 +260,6 @@ export default function App() {
                 setImageMimeType(mimeType);
                 setImageLabel('Pasted Clipboard Image');
                 setAnalyzeError(null);
-                setDetectionResult(null);
                 void analyzeImagePayload(dataUrl, mimeType, documentHint);
               } catch (err: unknown) {
                 setAnalyzeError(
@@ -284,19 +291,19 @@ export default function App() {
       setDocumentHint(hint);
     }
     setAnalyzeError(null);
-    setDetectionResult(null);
     void analyzeImagePayload(dataUrl, mimeType, effectiveHint);
   };
 
   const handleResetWorkspace = () => {
+    const keepSimple = activeDoc.document_type === 'COUNTER_ESTIMATE';
     setActiveTab('scanner');
     setImageDataUrl(null);
     setImageMimeType('image/jpeg');
     setImageLabel('');
     setDocumentHint('');
     setAnalyzeError(null);
-    setDetectionResult(null);
-    setActiveDoc(null);
+    setActiveDoc(createBlankInvoice(storeProfile, keepSimple));
+    setPrintMode(keepSimple ? 'simple' : 'a4');
     setOutputTab('invoice');
   };
 
@@ -305,18 +312,21 @@ export default function App() {
     void analyzeImagePayload(imageDataUrl, imageMimeType, documentHint);
   };
 
-  const scrollToInvoiceOnMobile = () => {
-    if (window.innerWidth < 1280) {
-      window.setTimeout(() => {
-        invoicePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 80);
-    }
-  };
-
-  const handleStartManualBill = (simple: boolean) => {
+  const handleAddItem = (newItem: LineItem) => {
     setAnalyzeError(null);
-    setPrintMode(simple ? 'simple' : 'a4');
-    setActiveDoc(createBlankInvoice(storeProfile, simple));
+    setActiveDoc((prev) => {
+      const nextItems = isPlaceholderOnly(prev.line_items)
+        ? [newItem]
+        : [...prev.line_items, newItem];
+      const updated = recalculateInvoice({
+        ...prev,
+        line_items: nextItems,
+      });
+      const totalTax =
+        updated.totals.total_cgst + updated.totals.total_sgst + updated.totals.total_igst;
+      setPrintMode(totalTax === 0 && updated.document_type === 'COUNTER_ESTIMATE' ? 'simple' : 'a4');
+      return updated;
+    });
     setOutputTab('invoice');
     scrollToInvoiceOnMobile();
   };
@@ -324,15 +334,76 @@ export default function App() {
   const handleCreateFromText = (rawText: string) => {
     const parsedDoc = parseQuickTextBill(rawText, storeProfile);
     setAnalyzeError(null);
-    setDetectionResult(null);
-    setPrintMode('simple');
-    setActiveDoc(parsedDoc);
+    setActiveDoc((prev) => {
+      const nextItems = isPlaceholderOnly(prev.line_items)
+        ? parsedDoc.line_items
+        : [...prev.line_items, ...parsedDoc.line_items];
+      const updated = recalculateInvoice({
+        ...prev,
+        line_items: nextItems,
+      });
+      const totalTax =
+        updated.totals.total_cgst + updated.totals.total_sgst + updated.totals.total_igst;
+      setPrintMode(totalTax === 0 && updated.document_type === 'COUNTER_ESTIMATE' ? 'simple' : 'a4');
+      return updated;
+    });
     setOutputTab('invoice');
     scrollToInvoiceOnMobile();
   };
 
+  const handleChangeBillMode = (mode: 'simple' | 'gst' | 'purchase') => {
+    setActiveDoc((prev) => {
+      if (mode === 'simple') {
+        setPrintMode('simple');
+        return recalculateInvoice({
+          ...prev,
+          document_type: 'COUNTER_ESTIMATE',
+          line_items: prev.line_items.map((item) => ({ ...item, gst_rate_percent: 0 })),
+        });
+      }
+      setPrintMode('a4');
+      return recalculateInvoice({
+        ...prev,
+        document_type: mode === 'purchase' ? 'PURCHASE_BILL' : 'SALES_INVOICE',
+        line_items: prev.line_items.map((item) => ({
+          ...item,
+          hsn_code: item.hsn_code === '0000' ? '21069099' : item.hsn_code,
+          gst_rate_percent: item.gst_rate_percent === 0 ? 18 : item.gst_rate_percent,
+        })),
+      });
+    });
+  };
+
+  const handleUpdateParty = (patch: { name?: string; gstin?: string | null }) => {
+    setActiveDoc((prev) => {
+      const nextParty = {
+        ...prev.party_details,
+        ...patch,
+      };
+      let nextTaxType = prev.invoice_meta.tax_type;
+      if (patch.gstin !== undefined) {
+        const check = validateGSTIN(patch.gstin);
+        if (check.valid && check.stateCode && check.stateName) {
+          nextParty.state_code = check.stateCode;
+          nextParty.state = check.stateName;
+          nextTaxType =
+            check.stateCode === storeProfile.state_code
+              ? 'INTRA_STATE_CGST_SGST'
+              : 'INTER_STATE_IGST';
+        }
+      }
+      return recalculateInvoice({
+        ...prev,
+        party_details: nextParty,
+        invoice_meta: {
+          ...prev.invoice_meta,
+          tax_type: nextTaxType,
+        },
+      });
+    });
+  };
+
   const handleSaveToRegister = () => {
-    if (!activeDoc) return;
     const entry: SavedVoucher = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       saved_at: new Date().toISOString(),
@@ -369,7 +440,6 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract: Breadcrumb on left, 1 primary CTA on right */}
         <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-8 sticky top-0 z-20 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -397,7 +467,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Scan</span>
+              <span>New Bill</span>
             </button>
           </div>
         </header>
@@ -406,26 +476,27 @@ export default function App() {
           {activeTab === 'scanner' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
               <div className="xl:col-span-5">
-                <ImageCapturePane
+                <BillMakerPane
+                  activeDoc={activeDoc}
                   imageDataUrl={imageDataUrl}
                   imageMimeType={imageMimeType}
                   imageLabel={imageLabel}
                   documentHint={documentHint}
                   isAnalyzing={isAnalyzing}
                   error={analyzeError}
-                  detectionResult={detectionResult}
                   onImageSelected={handleImageSelected}
                   onClearImage={() => {
                     setImageDataUrl(null);
                     setImageMimeType('image/jpeg');
                     setImageLabel('');
                     setAnalyzeError(null);
-                    setDetectionResult(null);
                   }}
                   onHintChange={setDocumentHint}
                   onAnalyze={handleAnalyze}
+                  onAddItem={handleAddItem}
                   onCreateFromText={handleCreateFromText}
-                  onCreateBlankManual={() => handleStartManualBill(true)}
+                  onChangeBillMode={handleChangeBillMode}
+                  onUpdateParty={handleUpdateParty}
                 />
               </div>
 
@@ -445,12 +516,11 @@ export default function App() {
                       <button
                         key={key}
                         type="button"
-                        disabled={!activeDoc}
                         onClick={() => setOutputTab(key)}
                         className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                          outputTab === key && activeDoc
+                          outputTab === key
                             ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900 disabled:opacity-50'
+                            : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
                         {label}
@@ -458,67 +528,85 @@ export default function App() {
                     ))}
                   </div>
 
-                  {activeDoc && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleSaveToRegister}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {savedFeedback ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-green-700" />
+                          <span>Saved</span>
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Save</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const totalTax =
+                          activeDoc.totals.total_cgst +
+                          activeDoc.totals.total_sgst +
+                          activeDoc.totals.total_igst;
+                        if (totalTax === 0 || printMode === 'simple') {
+                          downloadSimpleBillPdf(activeDoc, storeProfile);
+                        } else {
+                          downloadA4TaxInvoicePdf(activeDoc, storeProfile);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Bill PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintPreviewOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print / Preview</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 space-y-4">
+                  {analyzeError && !isAnalyzing && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3"
+                    >
+                      <div>
+                        <span className="font-semibold">Photo Upload Notice: </span>
+                        <span>{analyzeError}</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={handleSaveToRegister}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        onClick={() => setAnalyzeError(null)}
+                        className="p-0.5 text-red-600 hover:text-red-900 shrink-0"
+                        aria-label="Dismiss notice"
                       >
-                        {savedFeedback ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-green-700" />
-                            <span>Saved</span>
-                          </>
-                        ) : (
-                          <>
-                            <Save className="w-3.5 h-3.5" />
-                            <span>Save</span>
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const totalTax =
-                            activeDoc.totals.total_cgst +
-                            activeDoc.totals.total_sgst +
-                            activeDoc.totals.total_igst;
-                          if (totalTax === 0 || printMode === 'simple') {
-                            downloadSimpleBillPdf(activeDoc, storeProfile);
-                          } else {
-                            downloadA4TaxInvoicePdf(activeDoc, storeProfile);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 whitespace-nowrap"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download Bill PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPrintPreviewOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 whitespace-nowrap"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Print / Preview</span>
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   )}
-                </div>
 
-                <div className="p-4">
                   {isAnalyzing ? (
-                    <div className="space-y-4" aria-busy="true" aria-label="Analyzing document">
+                    <div className="space-y-4" aria-busy="true" aria-label="Extracting bill items">
                       <div className="flex items-center justify-between text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-md px-3.5 py-2.5">
                         <span className="font-medium">
-                          Extracting items, HSN codes, GST slabs &amp; TallyPrime ledgers...
+                          Reading items, rates, HSN codes &amp; totals into your bill...
                         </span>
                         <span className="font-mono text-[11px] text-teal-700">Processing</span>
                       </div>
                       <div className="grid grid-cols-2 gap-4">
-                        <div className="h-28 bg-slate-100 rounded-md animate-pulse" />
-                        <div className="h-28 bg-slate-100 rounded-md animate-pulse" />
+                        <div className="h-28 bg-slate-100 rounded-md" />
+                        <div className="h-28 bg-slate-100 rounded-md" />
                       </div>
                       <div className="border border-slate-200 rounded-md overflow-hidden">
                         <div className="h-9 bg-slate-100 border-b border-slate-200" />
@@ -527,103 +615,12 @@ export default function App() {
                             key={row}
                             className="h-10 border-b border-slate-200 last:border-b-0 px-3 flex items-center gap-3"
                           >
-                            <div className="h-3.5 flex-1 bg-slate-100 rounded animate-pulse" />
-                            <div className="h-3.5 w-16 bg-slate-100 rounded animate-pulse" />
-                            <div className="h-3.5 w-14 bg-slate-100 rounded animate-pulse" />
-                            <div className="h-3.5 w-20 bg-slate-100 rounded animate-pulse" />
+                            <div className="h-3.5 flex-1 bg-slate-100 rounded" />
+                            <div className="h-3.5 w-16 bg-slate-100 rounded" />
+                            <div className="h-3.5 w-14 bg-slate-100 rounded" />
+                            <div className="h-3.5 w-20 bg-slate-100 rounded" />
                           </div>
                         ))}
-                      </div>
-                    </div>
-                  ) : !activeDoc ? (
-                    <div className="py-10 sm:py-14 px-4 text-center space-y-6">
-                      {analyzeError && (
-                        <div
-                          role="alert"
-                          className="max-w-xl mx-auto text-left p-4 rounded-md bg-red-50 border border-red-200 text-xs text-red-900 space-y-3"
-                        >
-                          <div>
-                            <div className="font-semibold text-red-950">
-                              AI Bill Extraction Could Not Complete
-                            </div>
-                            <p className="mt-1 text-red-800">{analyzeError}</p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {imageDataUrl && (
-                              <button
-                                type="button"
-                                onClick={handleAnalyze}
-                                className="px-3.5 py-1.5 text-xs font-medium bg-red-700 text-white rounded-md hover:bg-red-800 transition-colors"
-                              >
-                                Retry AI Extraction
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleStartManualBill(true)}
-                              className="px-3.5 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 transition-colors"
-                            >
-                              Create Simple Bill Now
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleStartManualBill(false)}
-                              className="px-3.5 py-1.5 text-xs font-medium bg-white border border-red-300 text-red-900 rounded-md hover:bg-red-100 transition-colors"
-                            >
-                              Create GST Invoice Now
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 mb-3">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <h3 className="font-display text-sm font-semibold text-slate-900">
-                          Ready to detect &amp; generate Simple Bills, GST Invoices &amp; TallyPrime vouchers
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                          Upload a bill photo, PDF, or type an item list on the left — or start a Simple Bill or GST Invoice manually below.
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left max-w-xl mx-auto">
-                        <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
-                          <div className="text-xs font-semibold text-slate-900">Physical Items</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            Counts visible stock, assigns HSN codes &amp; GST slabs, flags estimated MRPs.
-                          </div>
-                        </div>
-                        <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
-                          <div className="text-xs font-semibold text-slate-900">Handwritten Slips</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            Resolves pkt, kg, ltr, pcs, dz shorthand into structured line items.
-                          </div>
-                        </div>
-                        <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70">
-                          <div className="text-xs font-semibold text-slate-900">Supplier Bills</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            Extracts supplier GSTIN, invoice date, CGST/SGST vs IGST &amp; Tally Purchase voucher.
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => handleStartManualBill(true)}
-                          className="px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 transition-colors"
-                        >
-                          Create Simple Bill (No GST)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStartManualBill(false)}
-                          className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 transition-colors"
-                        >
-                          Create GST Invoice
-                        </button>
                       </div>
                     </div>
                   ) : (
@@ -663,7 +660,7 @@ export default function App() {
         </main>
       </div>
 
-      {activeDoc && printPreviewOpen && (
+      {printPreviewOpen && (
         <PrintPreviewModal
           doc={activeDoc}
           store={storeProfile}
@@ -673,7 +670,7 @@ export default function App() {
         />
       )}
 
-      {activeDoc && <PrintableInvoice doc={activeDoc} store={storeProfile} mode={printMode} />}
+      <PrintableInvoice doc={activeDoc} store={storeProfile} mode={printMode} />
       <OfflineIndicator />
     </div>
   );

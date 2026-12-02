@@ -145,9 +145,9 @@ export function InvoiceEditor({ doc, onChange }: InvoiceEditorProps) {
                 onChange={(e) => handleDocumentTypeChange(e.target.value as DocumentType)}
                 className="w-full text-xs bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900"
               >
-                <option value="SALES_INVOICE">Sales Invoice</option>
+                <option value="SALES_INVOICE">GST Sales Invoice</option>
                 <option value="PURCHASE_BILL">Purchase Bill</option>
-                <option value="COUNTER_ESTIMATE">Counter Estimate</option>
+                <option value="COUNTER_ESTIMATE">Simple Bill / Estimate (0% GST)</option>
               </select>
             </div>
             <div>

@@ -18,7 +18,7 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'scanner', label: 'Scanner & Billing', icon: ScanLine },
+  { id: 'scanner', label: 'Bill Maker & POS', icon: ScanLine },
   { id: 'register', label: 'Voucher Register', icon: FileSpreadsheet },
   { id: 'hsn', label: 'HSN & GST Slabs', icon: BookOpen },
   { id: 'profile', label: 'Store Profile', icon: Store },

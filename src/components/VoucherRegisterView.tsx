@@ -124,7 +124,7 @@ export function VoucherRegisterView({
             </h3>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
               {vouchers.length === 0
-                ? 'Scan a retail counter photo, handwritten slip, or supplier invoice and save it to your local register for TallyPrime export.'
+                ? 'Create a Simple Bill or GST Invoice in Bill Maker & POS and click Save to store it here for TallyPrime export.'
                 : 'Adjust your search query or voucher type filter to view saved records.'}
             </p>
             {vouchers.length === 0 && (
@@ -133,7 +133,7 @@ export function VoucherRegisterView({
                 onClick={onStartNewScan}
                 className="mt-4 px-4 py-2 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 whitespace-nowrap"
               >
-                Scan First Document
+                Create First Bill
               </button>
             )}
           </div>

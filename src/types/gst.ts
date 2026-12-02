@@ -58,20 +58,6 @@ export interface TallyPrimeMapping {
   igst_ledger: string;
 }
 
-export type DetectedImageCategory =
-  | 'SUPPLIER_BILL'
-  | 'HANDWRITTEN_SLIP'
-  | 'PHYSICAL_ITEMS'
-  | 'NOT_A_BILL';
-
-export interface BillDetectionResult {
-  is_bill_or_retail_image: boolean;
-  detected_category: DetectedImageCategory;
-  confidence: number;
-  detected_summary: string;
-  rejection_reason: string;
-}
-
 export interface GstDocument {
   document_type: DocumentType;
   confidence_score: number;
